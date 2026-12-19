@@ -125,7 +125,11 @@ export async function loadUsage(dbPath: string, options: { sinceMs?: number } = 
   const db = await openSqlite(dbPath)
   try {
     const rows = db.all(
-      "SELECT time_created, data FROM session_message WHERE type = 'assistant' AND time_created >= ? ORDER BY time_created",
+      `SELECT time_created, data FROM session_message
+       WHERE type = 'assistant'
+         AND time_created >= ?
+         AND (data LIKE '%opencode%' OR data LIKE '%provider.free-limit%')
+       ORDER BY time_created`,
       [options.sinceMs ?? 0],
     ) as Array<{ time_created: number; data: string }>
     const requests: UsageRequest[] = []

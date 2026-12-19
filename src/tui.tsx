@@ -4,12 +4,19 @@ import path from "node:path"
 import { Plugin } from "@opencode/plugin/tui"
 import { loadUsage, resolveDbPath } from "./db.ts"
 import {
+  clampRefreshMs,
+  decideAnnouncement,
+  DEFAULT_SAVED_STATE,
+  pickLearnedCap,
+  type SavedState,
+} from "./state.ts"
+import {
   computeMeter,
   dayStart,
   DEFAULT_CONFIG,
-  formatDuration,
   meterDetails,
   meterLabel,
+  MS_DAY,
   normalizeConfig,
   observeCap,
   type Meter,
@@ -19,14 +26,7 @@ import {
 
 type DisplayStatus = MeterStatus | "error"
 
-interface SavedState {
-  /** Highest request count observed at a 429; 0 means none learned yet. */
-  learnedCap: number
-  /** Timestamp of the limit event the cap was learned from. */
-  learnedFrom: number
-  /** Limit events at or before this timestamp are ignored for learning (set by "forget"). */
-  learnAfter: number
-}
+const HISTORY_LOOKBACK_DAYS = 30
 
 interface MeterState {
   label: string
@@ -52,12 +52,6 @@ const MEMORY_STATE: MeterState = {
   updatedAt: 0,
 }
 
-const SAVED_STATE: SavedState = {
-  learnedCap: 0,
-  learnedFrom: 0,
-  learnAfter: 0,
-}
-
 /** Events after which usage may have changed (a step finished or failed). */
 const REFRESH_EVENTS = new Set([
   "session.execution.succeeded",
@@ -68,12 +62,6 @@ const REFRESH_EVENTS = new Set([
 ])
 
 const REFRESH_DEBOUNCE_MS = 1_500
-
-function clampMs(value: unknown, fallback: number): number {
-  const n = typeof value === "number" ? value : Number(value)
-  if (!Number.isFinite(n)) return fallback
-  return Math.min(3_600_000, Math.max(5_000, Math.round(n)))
-}
 
 /** `~/.config/opencode/usage-meter.json` (or `$XDG_CONFIG_HOME/opencode/...`). */
 export function defaultConfigPath(options: Record<string, unknown>): string {
@@ -115,7 +103,7 @@ export default Plugin.define({
     const configPath = defaultConfigPath(options)
 
     let config: MeterConfig = DEFAULT_CONFIG
-    let refreshMs = clampMs(options.refreshMs, 30_000)
+    let refreshMs = clampRefreshMs(options.refreshMs, 30_000)
     let timer: ReturnType<typeof setInterval> | undefined
     let activeRefresh: Promise<void> | undefined
     let refreshQueued = false
@@ -123,58 +111,24 @@ export default Plugin.define({
     let lastMeter: Meter | undefined
 
     const [saved, updateSaved] = context.storage.store<SavedState>("usage-meter.saved", {
-      initial: SAVED_STATE,
+      initial: DEFAULT_SAVED_STATE,
     })
     const [state, updateState] = context.storage.memory<MeterState>("usage-meter.state", {
       initial: MEMORY_STATE,
     })
 
-    // --- warnings (in-memory, reset when the usage day rolls over) ---------
-    let warningDay = 0
-    let warnedLevel = 0
-    let notifiedLimitAt = 0
-
+    // --- warnings (persisted, reset when the usage day rolls over) ---------
     function announce(meter: Meter) {
-      if (meter.dayStart !== warningDay) {
-        warningDay = meter.dayStart
-        warnedLevel = 0
-        notifiedLimitAt = 0
-      }
-      if (meter.status === "limited") {
-        const at = meter.lastLimitAt ?? 0
-        if (at > 0 && at !== notifiedLimitAt) {
-          notifiedLimitAt = at
-          const reset =
-            meter.resetsInMs !== undefined
-              ? `Resets in ${formatDuration(meter.resetsInMs)}. Switch to another provider or model, or wait.`
-              : "Switch to another provider or model, or wait for the daily reset."
-          context.ui.toast.show({
-            title: "OpenCode Free limit reached",
-            message: reset,
-            variant: "error",
-            duration: 12_000,
-          })
-        }
-        warnedLevel = 2
-        return
-      }
-      const left = Math.max(0, meter.limit - meter.requests)
-      if (meter.status === "critical" && warnedLevel < 2) {
-        warnedLevel = 2
-        context.ui.toast.show({
-          title: "OpenCode Free usage",
-          message: `${meter.percent}% of today's free allowance used (${meter.requests}/${meter.limit} requests). ${left} left before the limit.`,
-          variant: "warning",
-          duration: 10_000,
+      const decision = decideAnnouncement(saved, meter)
+      if (decision.changed) {
+        void updateSaved((draft) => {
+          draft.warningDay = decision.warningDay
+          draft.warnedLevel = decision.warnedLevel
+          draft.notifiedLimitAt = decision.notifiedLimitAt
         })
-      } else if (meter.status === "warn" && warnedLevel < 1) {
-        warnedLevel = 1
-        context.ui.toast.show({
-          title: "OpenCode Free usage",
-          message: `${meter.percent}% of today's free allowance used (${meter.requests}/${meter.limit} requests). ${left} left before the limit.`,
-          variant: "warning",
-          duration: 8_000,
-        })
+      }
+      if (decision.toast) {
+        context.ui.toast.show(decision.toast)
       }
     }
 
@@ -189,24 +143,17 @@ export default Plugin.define({
 
     // --- learning ----------------------------------------------------------
     function learn(candidates: Array<{ cap: number; at: number } | undefined>) {
-      const learnAfter = saved.learnAfter > 0 ? saved.learnAfter : 0
-      let best = saved.learnedCap > 0 ? saved.learnedCap : 0
-      let bestAt = saved.learnedFrom
-      for (const candidate of candidates) {
-        if (!candidate) continue
-        if (candidate.at <= learnAfter) continue
-        if (candidate.cap > best) {
-          best = candidate.cap
-          bestAt = candidate.at
-        }
-      }
-      if (best !== saved.learnedCap || bestAt !== saved.learnedFrom) {
+      const next = pickLearnedCap(saved, candidates)
+      if (next.changed) {
         void updateSaved((draft) => {
-          draft.learnedCap = best
-          draft.learnedFrom = bestAt
+          draft.learnedCap = next.learnedCap
+          draft.learnedFrom = next.learnedFrom
         })
       }
-      return best > 0 ? best : undefined
+      return {
+        cap: next.learnedCap > 0 ? next.learnedCap : undefined,
+        from: next.learnedFrom > 0 ? next.learnedFrom : undefined,
+      }
     }
 
     // --- refresh loop ------------------------------------------------------
@@ -215,7 +162,7 @@ export default Plugin.define({
         // Re-read the config file so edits apply without restarting OpenCode.
         const rawConfig = { ...(await readConfigFile(configPath)), ...options }
         config = normalizeConfig(rawConfig)
-        scheduleTimer(clampMs(rawConfig.refreshMs, 30_000))
+        scheduleTimer(clampRefreshMs(rawConfig.refreshMs, 30_000))
         const now = Date.now()
         const start = dayStart(now, config.resetHourUTC)
         const today = await loadUsage(dbPath, { sinceMs: start })
@@ -227,7 +174,9 @@ export default Plugin.define({
           historyScanned = true
           if (!(saved.learnedCap > 0)) {
             try {
-              const history = await loadUsage(dbPath)
+              const history = await loadUsage(dbPath, {
+                sinceMs: Math.max(0, now - HISTORY_LOOKBACK_DAYS * MS_DAY),
+              })
               candidates.push(observeCap(history.requests, history.limits, config.resetHourUTC))
             } catch {
               // History scan is best-effort; today's data still works.
@@ -241,7 +190,7 @@ export default Plugin.define({
           requests: today.requests,
           limits: today.limits,
           config,
-          learnedCap: learned ?? null,
+          learnedCap: learned.cap ?? null,
         })
         lastMeter = meter
 
@@ -253,7 +202,7 @@ export default Plugin.define({
           draft.limit = meter.limit
           draft.totalTokens = meter.totalTokens
           draft.source = meter.source
-          draft.detail = meterDetails(meter, config)
+          draft.detail = meterDetails(meter, config, learned.from)
           draft.updatedAt = now
         })
         announce(meter)

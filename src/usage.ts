@@ -236,10 +236,20 @@ export interface ObservedCap {
   readonly dayStart: number
 }
 
+/** Whether a 429 looks like a short burst limit rather than a daily cap. */
+function isBurstLimit(limit: FreeLimitEvent, start: number): boolean {
+  if (limit.retryAfterMs === undefined || limit.retryAfterMs <= 0) return false
+  if (limit.retryAfterMs > 2 * MS_HOUR) return false
+  const dayEnd = start + MS_DAY
+  // If retry lands close to the daily rollover, treat it as a daily cap.
+  return limit.time + limit.retryAfterMs < dayEnd - MS_HOUR
+}
+
 /**
  * Auto-learn the effective daily cap: at each observed `FreeUsageLimitError`,
  * count the successful free requests made earlier that same usage day. The
  * highest such count across history is the learned cap.
+ * Short burst 429s whose retry ends well before the daily reset are skipped.
  */
 export function observeCap(
   requests: readonly UsageRequest[],
@@ -249,6 +259,7 @@ export function observeCap(
   let best: ObservedCap | undefined
   for (const limit of limits) {
     const start = dayStart(limit.time, resetHourUTC)
+    if (isBurstLimit(limit, start)) continue
     let count = 0
     for (const r of requests) {
       if (r.time >= start && r.time <= limit.time) count++
@@ -298,13 +309,19 @@ export function meterLabel(meter: Meter): string {
 }
 
 /** Multi-line report shown by the "Usage: show free limit status" command. */
-export function meterDetails(meter: Meter, config: MeterConfig): string {
+export function meterDetails(meter: Meter, config: MeterConfig, learnedFrom?: number): string {
   const t = meter.tokens
   const lines: string[] = []
   lines.push(`Used today: ${meter.requests} / ${meter.limit} requests (${meter.percent}%)`)
-  lines.push(
-    `Cap: ${meter.limit} requests (${meter.source === "learned" ? "learned from an observed 429; * marks it" : "configured"})`,
-  )
+  if (meter.source === "learned") {
+    const when =
+      typeof learnedFrom === "number" && Number.isFinite(learnedFrom) && learnedFrom > 0
+        ? ` on ${new Date(learnedFrom).toISOString().slice(0, 10)}`
+        : ""
+    lines.push(`Cap: ${meter.limit} requests (learned from an observed 429${when}; * marks it)`)
+  } else {
+    lines.push(`Cap: ${meter.limit} requests (configured)`)
+  }
   if (meter.source === "learned" && config.dailyLimit !== meter.limit) {
     lines.push(`Configured fallback: ${config.dailyLimit}`)
   }
@@ -326,6 +343,22 @@ export function meterDetails(meter: Meter, config: MeterConfig): string {
   } else {
     const left = Math.max(0, meter.limit - meter.requests)
     lines.push(`Status: ${meter.status.toUpperCase()} — ${left} requests left today`)
+    const elapsedMs = meter.now - meter.dayStart
+    if (meter.requests >= 5 && elapsedMs >= 15 * MS_MINUTE) {
+      const ratePerHour = meter.requests / (elapsedMs / MS_HOUR)
+      const rateLabel = `~${trimNumber(ratePerHour)} req/h`
+      if (left <= 0) {
+        lines.push(`Pace: ${rateLabel} · at limit`)
+      } else {
+        const etaMs = (left / ratePerHour) * MS_HOUR
+        const remainingDayMs = Math.max(0, meter.nextReset - meter.now)
+        lines.push(
+          etaMs < remainingDayMs
+            ? `Pace: ${rateLabel} · ~${formatDuration(etaMs)} left at this pace`
+            : `Pace: ${rateLabel} · won't hit limit before reset`,
+        )
+      }
+    }
   }
   lines.push(`Resets: ${new Date(meter.nextReset).toISOString().slice(0, 16).replace("T", " ")} UTC`)
   return lines.join("\n")

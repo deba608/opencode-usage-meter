@@ -241,6 +241,38 @@ test("computeMeter tracks per-model breakdown sorted by requests then tokens", (
   assert.match(details, /big-pickle: 1 req · 500 tok/)
 })
 
+test("observeCap skips short mid-day burst 429s but keeps near-reset ones", () => {
+  const day = Date.UTC(2026, 11, 18, 0, 0, 0)
+  // 15 requests followed by a 1h burst limit at 14:00 UTC -> ignored
+  const burstLimit: FreeLimitEvent = { time: day + 14 * MS_HOUR, retryAfterMs: MS_HOUR }
+  const burstReqs = requestsAt(day + 10 * MS_HOUR, 15)
+  assert.equal(observeCap(burstReqs, [burstLimit], 0), undefined)
+
+  // 10 requests followed by a 1h limit at 23:30 UTC (ends at 00:30 next day) -> treated as daily cap
+  const nearResetLimit: FreeLimitEvent = { time: day + 23.5 * MS_HOUR, retryAfterMs: MS_HOUR }
+  const nearResetReqs = requestsAt(day + 20 * MS_HOUR, 10)
+  assert.deepEqual(observeCap(nearResetReqs, [nearResetLimit], 0), {
+    cap: 10,
+    at: day + 23.5 * MS_HOUR,
+    dayStart: day,
+  })
+})
+
+test("meterDetails includes learned date and pace ETA", () => {
+  const learnedFrom = Date.UTC(2026, 11, 18, 18, 0, 0)
+  const m = computeMeter({
+    now: T0, // 12:00 UTC => 12h elapsed
+    requests: requestsAt(T0 - 6 * MS_HOUR, 60), // 60 req / 12h = 5 req/h
+    limits: [],
+    config,
+    learnedCap: 87,
+  })
+  const text = meterDetails(m, config, learnedFrom)
+  assert.match(text, /learned from an observed 429 on 2026-12-18; \* marks it/)
+  // 27 left at 5 req/h => 5h 24m (< 12h remaining in day)
+  assert.match(text, /Pace: ~5 req\/h · ~5h 24m left at this pace/)
+})
+
 test("meterDetails explains the state", () => {
   const m = computeMeter({ now: T0, requests: requestsAt(T0 - 500_000, 82), limits: [], config, learnedCap: 87 })
   const text = meterDetails(m, config)
