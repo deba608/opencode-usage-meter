@@ -1,9 +1,9 @@
 import { formatDuration, type Meter } from "./usage.ts"
 
 export interface SavedState {
-  /** Highest request count observed at a 429; 0 means none learned yet. */
+  /** Daily cap learned from recent 429s; 0 means none learned yet. */
   learnedCap: number
-  /** Timestamp of the limit event the cap was learned from. */
+  /** Timestamp of the latest limit event the cap was learned from. */
   learnedFrom: number
   /** Limit events at or before this timestamp are ignored for learning (set by "forget"). */
   learnAfter: number
@@ -43,26 +43,18 @@ export interface LearnedCapUpdate {
   readonly changed: boolean
 }
 
-/** Pick the highest eligible learned cap newer than `saved.learnAfter`. */
+/** Adopt an observed cap unless it is forgotten or older than the saved one. */
 export function pickLearnedCap(
   saved: Pick<SavedState, "learnedCap" | "learnedFrom" | "learnAfter">,
-  candidates: readonly ({ cap: number; at: number } | undefined)[],
+  observed: { readonly cap: number; readonly at: number } | undefined,
 ): LearnedCapUpdate {
-  const learnAfter = saved.learnAfter > 0 ? saved.learnAfter : 0
-  let best = saved.learnedCap > 0 ? saved.learnedCap : 0
-  let bestAt = saved.learnedFrom
-  for (const candidate of candidates) {
-    if (!candidate) continue
-    if (candidate.at <= learnAfter) continue
-    if (candidate.cap > best) {
-      best = candidate.cap
-      bestAt = candidate.at
-    }
-  }
+  const adopt = observed !== undefined && observed.at > saved.learnAfter && observed.at >= saved.learnedFrom
+  const learnedCap = adopt ? observed.cap : saved.learnedCap
+  const learnedFrom = adopt ? observed.at : saved.learnedFrom
   return {
-    learnedCap: best,
-    learnedFrom: bestAt,
-    changed: best !== saved.learnedCap || bestAt !== saved.learnedFrom,
+    learnedCap,
+    learnedFrom,
+    changed: learnedCap !== saved.learnedCap || learnedFrom !== saved.learnedFrom,
   }
 }
 

@@ -13,6 +13,7 @@ import {
   normalizeConfig,
   observeCap,
   computeMeter,
+  MS_DAY,
   type FreeLimitEvent,
   type TokenCounts,
   type UsageRequest,
@@ -158,23 +159,43 @@ test("a success after a 429 clears the limited state", () => {
   assert.equal(m.status, "ok")
 })
 
-test("observeCap learns the highest request count seen before a 429", () => {
-  const day1 = Date.UTC(2026, 11, 17, 0, 0, 0)
-  const day2 = Date.UTC(2026, 11, 18, 0, 0, 0)
+test("observeCap takes the median of the three most recent limit days", () => {
+  const firstDay = Date.UTC(2026, 11, 14, 0, 0, 0)
+  const counts = [40, 24, 12, 25]
+  const requests: UsageRequest[] = []
+  const limits: FreeLimitEvent[] = []
+  counts.forEach((count, i) => {
+    const day = firstDay + i * MS_DAY
+    requests.push(...requestsAt(day + 8 * MS_HOUR, count))
+    limits.push({ time: day + 10 * MS_HOUR, retryAfterMs: 5 * MS_HOUR })
+    // After the 429: not part of that day's count.
+    requests.push(req(day + 16 * MS_HOUR))
+  })
+  const lastDay = firstDay + 3 * MS_DAY
+  // The old high of 40 is dropped and the low outlier of 12 does not win.
+  assert.deepEqual(observeCap(requests, limits, 0), {
+    cap: 24,
+    at: lastDay + 10 * MS_HOUR,
+    dayStart: lastDay,
+  })
+  // With two limit days, the lower one wins so warnings come early.
+  assert.equal(observeCap(requests, limits.slice(0, 2), 0)?.cap, 24)
+})
+
+test("observeCap counts a day once, at its last 429", () => {
+  const day = Date.UTC(2026, 11, 18, 0, 0, 0)
+  const requests = [...requestsAt(day + 8 * MS_HOUR, 10), ...requestsAt(day + 16 * MS_HOUR, 5)]
   const limits: FreeLimitEvent[] = [
-    { time: day1 + 10 * MS_HOUR, retryAfterMs: 5 * MS_HOUR },
-    { time: day2 + 10 * MS_HOUR, retryAfterMs: 5 * MS_HOUR },
+    { time: day + 10 * MS_HOUR, retryAfterMs: 5 * MS_HOUR },
+    { time: day + 18 * MS_HOUR, retryAfterMs: 5 * MS_HOUR },
   ]
-  const requests: UsageRequest[] = [
-    ...Array.from({ length: 5 }, (_, i) => req(day1 + 9 * MS_HOUR + i * 1000)),
-    // after the first 429, not part of the learned count for that event
-    req(day1 + 16 * MS_HOUR),
-    ...Array.from({ length: 9 }, (_, i) => req(day2 + 8 * MS_HOUR + i * 1000)),
-    // previous day's request must not count toward day2's cap
-    // (it was already counted for day1 above)
-  ]
-  const cap = observeCap(requests, limits, 0)
-  assert.deepEqual(cap, { cap: 9, at: day2 + 10 * MS_HOUR, dayStart: day2 })
+  assert.deepEqual(observeCap(requests, limits, 0), { cap: 15, at: day + 18 * MS_HOUR, dayStart: day })
+})
+
+test("observeCap learns from mid-day 429s with a retry just over an hour", () => {
+  const day = Date.UTC(2026, 11, 18, 0, 0, 0)
+  const limit: FreeLimitEvent = { time: day + 10 * MS_HOUR, retryAfterMs: 3_619_000 }
+  assert.equal(observeCap(requestsAt(day + 8 * MS_HOUR, 20), [limit], 0)?.cap, 20)
 })
 
 test("observeCap returns undefined with no useful 429 history", () => {
@@ -268,7 +289,7 @@ test("meterDetails includes learned date and pace ETA", () => {
     learnedCap: 87,
   })
   const text = meterDetails(m, config, learnedFrom)
-  assert.match(text, /learned from an observed 429 on 2026-12-18; \* marks it/)
+  assert.match(text, /learned from recent 429s, latest on 2026-12-18; \* marks it/)
   // 27 left at 5 req/h => 5h 24m (< 12h remaining in day)
   assert.match(text, /Pace: ~5 req\/h · ~5h 24m left at this pace/)
 })
@@ -277,7 +298,7 @@ test("meterDetails explains the state", () => {
   const m = computeMeter({ now: T0, requests: requestsAt(T0 - 500_000, 82), limits: [], config, learnedCap: 87 })
   const text = meterDetails(m, config)
   assert.match(text, /Used today: 82 \/ 87 requests \(94%\)/)
-  assert.match(text, /learned from an observed 429/)
+  assert.match(text, /learned from recent 429s/)
   assert.match(text, /Configured fallback: 200/)
   assert.match(text, /Warnings at 80% and 95%/)
   assert.match(text, /5 requests left today/)

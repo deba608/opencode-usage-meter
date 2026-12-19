@@ -124,7 +124,7 @@ export interface MeterInput {
   readonly requests: readonly UsageRequest[]
   readonly limits: readonly FreeLimitEvent[]
   readonly config: MeterConfig
-  /** Highest request count observed when a 429 fired; overrides config.dailyLimit. */
+  /** Cap learned from recent 429s; overrides config.dailyLimit. */
   readonly learnedCap?: number | null
 }
 
@@ -239,37 +239,46 @@ export interface ObservedCap {
 /** Whether a 429 looks like a short burst limit rather than a daily cap. */
 function isBurstLimit(limit: FreeLimitEvent, start: number): boolean {
   if (limit.retryAfterMs === undefined || limit.retryAfterMs <= 0) return false
-  if (limit.retryAfterMs > 2 * MS_HOUR) return false
+  if (limit.retryAfterMs > MS_HOUR) return false
   const dayEnd = start + MS_DAY
   // If retry lands close to the daily rollover, treat it as a daily cap.
   return limit.time + limit.retryAfterMs < dayEnd - MS_HOUR
 }
 
+const LEARN_DAYS = 3
+
 /**
- * Auto-learn the effective daily cap: at each observed `FreeUsageLimitError`,
- * count the successful free requests made earlier that same usage day. The
- * highest such count across history is the learned cap.
- * Short burst 429s whose retry ends well before the daily reset are skipped.
+ * Auto-learn the effective daily cap: for each usage day with a
+ * `FreeUsageLimitError`, count the successful free requests made before that
+ * day's last one. The learned cap is the median of the most recent
+ * `LEARN_DAYS` such days (the lower middle value for an even count), so it
+ * follows a changing server limit without trusting a single odd day.
+ * Burst 429s (retry of at most an hour, well before the reset) are skipped.
  */
 export function observeCap(
   requests: readonly UsageRequest[],
   limits: readonly FreeLimitEvent[],
   resetHourUTC = 0,
 ): ObservedCap | undefined {
-  let best: ObservedCap | undefined
+  const lastLimitByDay = new Map<number, number>()
   for (const limit of limits) {
     const start = dayStart(limit.time, resetHourUTC)
     if (isBurstLimit(limit, start)) continue
-    let count = 0
-    for (const r of requests) {
-      if (r.time >= start && r.time <= limit.time) count++
-    }
-    if (count <= 0) continue
-    if (!best || count > best.cap) {
-      best = { cap: count, at: limit.time, dayStart: start }
-    }
+    lastLimitByDay.set(start, Math.max(lastLimitByDay.get(start) ?? 0, limit.time))
   }
-  return best
+  const recent = [...lastLimitByDay]
+    .map(([start, at]) => ({
+      cap: requests.filter((r) => r.time >= start && r.time <= at).length,
+      at,
+      dayStart: start,
+    }))
+    .filter((day) => day.cap > 0)
+    .sort((a, b) => b.at - a.at)
+    .slice(0, LEARN_DAYS)
+  const latest = recent[0]
+  if (!latest) return undefined
+  const caps = recent.map((day) => day.cap).sort((a, b) => a - b)
+  return { ...latest, cap: caps[Math.floor((caps.length - 1) / 2)] ?? latest.cap }
 }
 
 function trimNumber(x: number): string {
@@ -316,9 +325,9 @@ export function meterDetails(meter: Meter, config: MeterConfig, learnedFrom?: nu
   if (meter.source === "learned") {
     const when =
       typeof learnedFrom === "number" && Number.isFinite(learnedFrom) && learnedFrom > 0
-        ? ` on ${new Date(learnedFrom).toISOString().slice(0, 10)}`
+        ? `, latest on ${new Date(learnedFrom).toISOString().slice(0, 10)}`
         : ""
-    lines.push(`Cap: ${meter.limit} requests (learned from an observed 429${when}; * marks it)`)
+    lines.push(`Cap: ${meter.limit} requests (learned from recent 429s${when}; * marks it)`)
   } else {
     lines.push(`Cap: ${meter.limit} requests (configured)`)
   }

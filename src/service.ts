@@ -1,5 +1,6 @@
 import { defaultConfigPath, readConfigFile } from "./config.ts"
 import { loadUsage, resolveDbPath } from "./db.ts"
+import { createCapScanner } from "./learn.ts"
 import {
   clampRefreshMs,
   decideAnnouncement,
@@ -13,9 +14,7 @@ import {
   DEFAULT_CONFIG,
   meterDetails,
   meterLabel,
-  MS_DAY,
   normalizeConfig,
-  observeCap,
   type MeterConfig,
   type MeterStatus,
 } from "./usage.ts"
@@ -61,7 +60,6 @@ export interface MeterServiceOptions {
 }
 
 export const SAVED_STATE_KEY = "usage-meter.saved"
-const HISTORY_LOOKBACK_DAYS = 30
 const DEFAULT_REFRESH_MS = 30_000
 
 function nonNegative(value: unknown, fallback = 0): number {
@@ -94,7 +92,7 @@ export class MeterService {
   private readonly storage: SavedStateStorage
   private readonly now: () => number
   private saved: SavedState | undefined
-  private historyScanned = false
+  private readonly scanCap: ReturnType<typeof createCapScanner>
   private tail: Promise<unknown> = Promise.resolve()
 
   constructor(options: MeterServiceOptions) {
@@ -104,6 +102,7 @@ export class MeterService {
       (typeof this.options.dbPath === "string" && this.options.dbPath.length > 0
         ? this.options.dbPath
         : resolveDbPath())
+    this.scanCap = createCapScanner(this.dbPath)
     this.configPath = options.configPath ?? defaultConfigPath(this.options)
     this.storage = options.storage
     this.now = options.now ?? Date.now
@@ -181,25 +180,15 @@ export class MeterService {
       const start = dayStart(now, config.resetHourUTC)
       const today = await loadUsage(this.dbPath, { sinceMs: start })
 
-      const candidates: Array<{ cap: number; at: number } | undefined> = [
-        observeCap(today.requests, today.limits, config.resetHourUTC),
-      ]
-      if (!this.historyScanned) {
-        this.historyScanned = true
-        if (!(saved.learnedCap > 0)) {
-          try {
-            const history = await loadUsage(this.dbPath, {
-              sinceMs: Math.max(0, now - HISTORY_LOOKBACK_DAYS * MS_DAY),
-            })
-            candidates.push(observeCap(history.requests, history.limits, config.resetHourUTC))
-          } catch {
-            // History scan is best-effort; today's data still works.
-          }
-        }
-      }
+      const observed = await this.scanCap({
+        now,
+        todayLimits: today.limits,
+        resetHourUTC: config.resetHourUTC,
+        learnAfter: saved.learnAfter,
+      })
 
       let dirty = false
-      const learned = pickLearnedCap(saved, candidates)
+      const learned = pickLearnedCap(saved, observed)
       if (learned.changed) {
         saved.learnedCap = learned.learnedCap
         saved.learnedFrom = learned.learnedFrom

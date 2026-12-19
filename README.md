@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![OpenCode](https://img.shields.io/badge/OpenCode-2.4.2%2B-111827)](https://opencode.ai)
 [![TypeScript](https://img.shields.io/badge/TypeScript-6.0-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Tests](https://img.shields.io/badge/tests-node%3Atest%20(33%20passing)-16A34A)](#development)
+[![Tests](https://img.shields.io/badge/tests-node%3Atest%20(35%20passing)-16A34A)](#development)
 
 An in-app usage meter for [OpenCode](https://opencode.ai) that tracks your usage of **OpenCode Free models**
 (`opencode/*-free`, `big-pickle`, …) and warns you *before* the free-tier limit is reached.
@@ -31,8 +31,8 @@ It ships as one package with two hosts:
   `Free 82/87* · 94% · 1.2M tok` (colored neutral → yellow → red)
 - **Warnings** (toasts) at 80% and 95% of the daily cap, once per day per threshold (persisted across restarts)
 - **Limit reached** notice with a countdown: `Free limit hit · resets in 2h 15m`
-- **Auto-learn**: when a `FreeUsageLimitError` is seen in the DB, the request count at that moment is saved as the
-  learned cap (`*`) and the meter calibrates to it from the next refresh on (short mid-day burst 429s are skipped)
+- **Auto-learn**: when a `FreeUsageLimitError` is seen in the DB, the meter calibrates from the next refresh on to a learned
+  cap (`*`): the median request count of your last three limit days (short mid-day burst 429s are skipped)
 - **Commands** in the command palette:
   - `Usage: show OpenCode Free usage` — detailed breakdown dialog (tokens, per-model usage, learned date, pace/ETA)
   - `Usage: refresh OpenCode Free usage` — force a refresh + toast
@@ -134,9 +134,9 @@ Other options: `dbPath` (override the OpenCode database path; defaults to
   (`*-free` suffix or cost `0`). Token counts come from the message's `tokens` field.
 - A `provider.free-limit` error records a limit event with its `retryAfterMs`. While the retry window is active the
   meter shows `Free limit hit · resets in …`.
-- Auto-learn counts the successful requests made before each observed 429 (skipping short mid-day burst limits whose
-  retry ends well before the daily rollover); the highest count over the last 30 days is stored as the learned cap
-  (`*` in the meter) along with its date. `Usage: forget learned free limit` clears it persistently so only 429s that
+- Auto-learn counts the successful requests on each limit day before its last 429 (skipping burst limits: a retry of at
+  most an hour that ends well before the daily rollover). The median of the three most recent limit days within 30 days
+  is stored as the learned cap (`*` in the meter) along with the latest date. `Usage: forget learned free limit` clears it persistently so only 429s that
   happen *after* that point can teach a new cap.
 
 ## Limitations
@@ -156,6 +156,7 @@ npm run typecheck  # tsc --noEmit
 ```
 src/usage.ts   pure accounting: day window, thresholds, auto-learn, model/pace details, formatting
 src/state.ts   pure state helpers: refresh clamping, learned-cap selection, toast deduplication
+src/learn.ts   learned-cap history scan shared by both hosts
 src/db.ts      read-only SQLite reader + row parsing
 src/tui.tsx    TUI plugin: slots, toasts, commands, refresh loop
 src/rpc.ts     server RPC definition (planned, for OpenCode Desktop)

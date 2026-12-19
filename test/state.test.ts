@@ -26,20 +26,22 @@ test("clampRefreshMs clamps to 5s..1h and uses fallback on invalid input", () =>
   assert.equal(clampRefreshMs("15000", 30_000), 15_000)
 })
 
-test("pickLearnedCap honours learnAfter and picks highest candidate", () => {
-  const initial = { learnedCap: 0, learnedFrom: 0, learnAfter: T0 - MS_HOUR }
-  const next = pickLearnedCap(initial, [
-    { cap: 120, at: T0 - 2 * MS_HOUR }, // ignored (before learnAfter)
-    { cap: 90, at: T0 - 10 * MS_MINUTE },
-    { cap: 105, at: T0 - 5 * MS_MINUTE },
-  ])
-  assert.deepEqual(next, { learnedCap: 105, learnedFrom: T0 - 5 * MS_MINUTE, changed: true })
+test("pickLearnedCap honours learnAfter and follows newer observations", () => {
+  const observed = { cap: 90, at: T0 - 10 * MS_MINUTE }
+  const forgotten = { learnedCap: 0, learnedFrom: 0, learnAfter: T0 - 5 * MS_MINUTE }
+  assert.deepEqual(pickLearnedCap(forgotten, observed), { learnedCap: 0, learnedFrom: 0, changed: false })
 
-  const unchanged = pickLearnedCap(
-    { learnedCap: 105, learnedFrom: T0 - 5 * MS_MINUTE, learnAfter: 0 },
-    [{ cap: 80, at: T0 }],
-  )
-  assert.deepEqual(unchanged, { learnedCap: 105, learnedFrom: T0 - 5 * MS_MINUTE, changed: false })
+  // A newer observation replaces an older, higher cap.
+  const stale = { learnedCap: 405, learnedFrom: T0 - MS_HOUR, learnAfter: 0 }
+  assert.deepEqual(pickLearnedCap(stale, observed), {
+    learnedCap: 90,
+    learnedFrom: observed.at,
+    changed: true,
+  })
+
+  const newer = { learnedCap: 105, learnedFrom: T0, learnAfter: 0 }
+  assert.deepEqual(pickLearnedCap(newer, observed), { learnedCap: 105, learnedFrom: T0, changed: false })
+  assert.equal(pickLearnedCap(newer, undefined).changed, false)
 })
 
 test("decideAnnouncement deduplicates warn/critical/limited toasts per day", () => {

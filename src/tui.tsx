@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { defaultConfigPath, readConfigFile } from "./config.ts"
 import { loadUsage, resolveDbPath } from "./db.ts"
+import { createCapScanner } from "./learn.ts"
 import {
   clampRefreshMs,
   decideAnnouncement,
@@ -14,17 +15,14 @@ import {
   DEFAULT_CONFIG,
   meterDetails,
   meterLabel,
-  MS_DAY,
   normalizeConfig,
-  observeCap,
   type Meter,
   type MeterConfig,
   type MeterStatus,
+  type ObservedCap,
 } from "./usage.ts"
 
 type DisplayStatus = MeterStatus | "error"
-
-const HISTORY_LOOKBACK_DAYS = 30
 
 interface MeterState {
   label: string
@@ -76,13 +74,13 @@ export default Plugin.define({
         ? options.dbPath
         : resolveDbPath()
     const configPath = defaultConfigPath(options)
+    const scanCap = createCapScanner(dbPath)
 
     let config: MeterConfig = DEFAULT_CONFIG
     let refreshMs = clampRefreshMs(options.refreshMs, 30_000)
     let timer: ReturnType<typeof setInterval> | undefined
     let activeRefresh: Promise<void> | undefined
     let refreshQueued = false
-    let historyScanned = false
     let lastMeter: Meter | undefined
 
     const [saved, updateSaved] = context.storage.store<SavedState>("usage-meter.saved", {
@@ -117,8 +115,8 @@ export default Plugin.define({
     }
 
     // --- learning ----------------------------------------------------------
-    function learn(candidates: Array<{ cap: number; at: number } | undefined>) {
-      const next = pickLearnedCap(saved, candidates)
+    function learn(observed: ObservedCap | undefined) {
+      const next = pickLearnedCap(saved, observed)
       if (next.changed) {
         void updateSaved((draft) => {
           draft.learnedCap = next.learnedCap
@@ -142,23 +140,14 @@ export default Plugin.define({
         const start = dayStart(now, config.resetHourUTC)
         const today = await loadUsage(dbPath, { sinceMs: start })
 
-        const candidates: Array<{ cap: number; at: number } | undefined> = [
-          observeCap(today.requests, today.limits, config.resetHourUTC),
-        ]
-        if (!historyScanned) {
-          historyScanned = true
-          if (!(saved.learnedCap > 0)) {
-            try {
-              const history = await loadUsage(dbPath, {
-                sinceMs: Math.max(0, now - HISTORY_LOOKBACK_DAYS * MS_DAY),
-              })
-              candidates.push(observeCap(history.requests, history.limits, config.resetHourUTC))
-            } catch {
-              // History scan is best-effort; today's data still works.
-            }
-          }
-        }
-        const learned = learn(candidates)
+        const learned = learn(
+          await scanCap({
+            now,
+            todayLimits: today.limits,
+            resetHourUTC: config.resetHourUTC,
+            learnAfter: saved.learnAfter,
+          }),
+        )
 
         const meter = computeMeter({
           now,

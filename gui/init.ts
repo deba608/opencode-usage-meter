@@ -141,7 +141,8 @@ function renderStrip(current: Snapshot | undefined, width: number, handlers: Str
     compact
       ? null
       : ui.progressBar({
-          value: Math.min(100, Math.max(0, current.percent)),
+          // A hit limit means nothing is left, even below the estimated cap.
+          value: current.status === "limited" ? 100 : Math.min(100, Math.max(0, current.percent)),
           max: 100,
           tone: tone.bar,
           height: 6,
@@ -194,8 +195,10 @@ export default plugin.defineWindow((ctx) => {
   async function call(method: "snapshot" | "forgetLearned"): Promise<Snapshot> {
     if (!Server.IsLive()) return localErrorSnapshot("The OpenCode server is not connected.")
     try {
-      const res = await Server.RpcAsync<Snapshot>(RPC_ID, method, {})
-      if (res.ok && isSnapshot(res.json)) return res.json
+      // The server wraps an RPC result as `{ output }`.
+      const res = await Server.RpcAsync<{ output?: unknown } | null>(RPC_ID, method, {})
+      const output = res.json?.output
+      if (res.ok && isSnapshot(output)) return output
       return localErrorSnapshot(res.error || res.text || `HTTP ${res.status}`)
     } catch (error) {
       return localErrorSnapshot(errorText(error))
