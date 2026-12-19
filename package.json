@@ -2,46 +2,33 @@
   "name": "opencode-usage-meter",
   "version": "0.1.0",
   "private": true,
-  "description": "In-app usage meter for OpenCode Free models with auto-learned caps, pre-limit warnings, and TUI/Desktop support",
+  "description": "In-app usage meter for OpenCode Free models in the terminal TUI and OpenCode Desktop",
   "license": "MIT",
-  "author": "Debashish Pradhan (https://github.com/deba608)",
-  "homepage": "https://github.com/deba608/opencode-usage-meter#readme",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/deba608/opencode-usage-meter.git"
-  },
-  "bugs": {
-    "url": "https://github.com/deba608/opencode-usage-meter/issues"
-  },
-  "keywords": [
-    "opencode",
-    "opencode-plugin",
-    "usage-meter",
-    "tui",
-    "rate-limit",
-    "sqlite",
-    "typescript"
-  ],
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./tui": "./src/tui.tsx"
+    "./tui": "./src/tui.tsx",
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
     "src",
+    "gui",
     "README.md",
-    "PLAN.md",
-    "LICENSE"
+    "PLAN.md"
   ],
   "scripts": {
     "test": "node --test test/",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p gui/tsconfig.json",
+    "typecheck:gui": "tsc -p gui/tsconfig.json"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.1"
   },
   "devDependencies": {
-    "@opencode/plugin": "2.4.2",
-    "@opencode/theme": "2.4.2",
-    "@opentui/core": "0.9.9",
-    "@opentui/solid": "0.9.9",
+    "@opencode/plugin": "2.6.4",
+    "@opencode/theme": "2.6.4",
+    "@opentui/core": "0.9.18",
+    "@opentui/solid": "0.9.18",
     "@types/node": "^24.12.2",
     "solid-js": "^1.9.17",
     "typescript": "^6.0.2"

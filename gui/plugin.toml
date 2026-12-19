@@ -1,0 +1,8 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "usage-meter"
+name = "Usage Meter"
+version = "0.1.0"
+contract = "1.22"
+description = "Shows OpenCode Free usage and warns before the daily limit"
+entry = "init.ts"
+capabilities = ["server-rpc"]
