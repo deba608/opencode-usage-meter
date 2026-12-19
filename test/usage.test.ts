@@ -1,0 +1,218 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import {
+  DEFAULT_CONFIG,
+  dayStart,
+  formatDuration,
+  formatTokens,
+  isOpenCodeFreeModel,
+  meterDetails,
+  meterLabel,
+  MS_HOUR,
+  MS_MINUTE,
+  normalizeConfig,
+  observeCap,
+  computeMeter,
+  type FreeLimitEvent,
+  type TokenCounts,
+  type UsageRequest,
+} from "../src/usage.ts"
+
+const tokens = (n: number): TokenCounts => ({
+  input: n,
+  output: 0,
+  reasoning: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+})
+
+const req = (time: number, n = 1): UsageRequest => ({
+  time,
+  modelID: "deepseek-v4.1-flash-free",
+  tokens: tokens(n),
+})
+
+const requestsAt = (start: number, count: number): UsageRequest[] =>
+  Array.from({ length: count }, (_, i) => req(start + i * 1000, 10))
+
+const config = { ...DEFAULT_CONFIG }
+const T0 = Date.UTC(2026, 11, 19, 12, 0, 0)
+
+test("dayStart honours reset hour in UTC", () => {
+  const now = Date.UTC(2026, 11, 19, 13, 30, 0)
+  assert.equal(dayStart(now, 0), Date.UTC(2026, 11, 19, 0, 0, 0))
+  assert.equal(dayStart(now, 6), Date.UTC(2026, 11, 19, 6, 0, 0))
+  // Before the reset hour the usage day is still the previous one.
+  const before = Date.UTC(2026, 11, 19, 3, 0, 0)
+  assert.equal(dayStart(before, 6), Date.UTC(2026, 11, 18, 6, 0, 0))
+})
+
+test("isOpenCodeFreeModel recognises free OpenCode models", () => {
+  assert.equal(isOpenCodeFreeModel("opencode", "deepseek-v4.1-flash-free", 0), true)
+  assert.equal(isOpenCodeFreeModel("opencode", "big-pickle", 0), true)
+  assert.equal(isOpenCodeFreeModel("opencode", "big-pickle", undefined), false)
+  assert.equal(isOpenCodeFreeModel("opencode", "some-new-free", 9), true)
+  assert.equal(isOpenCodeFreeModel("opencode", "claude-sonnet-5-5", 2), false)
+  assert.equal(isOpenCodeFreeModel("anthropic", "deepseek-v4.1-flash-free", 0), false)
+  assert.equal(isOpenCodeFreeModel(undefined, undefined, 0), false)
+})
+
+test("normalizeConfig clamps values and keeps critical >= warn", () => {
+  assert.deepEqual(normalizeConfig({}), DEFAULT_CONFIG)
+  assert.deepEqual(normalizeConfig({ dailyLimit: "0", warnPercent: 50, criticalPercent: 10, resetHourUTC: 99 }), {
+    dailyLimit: 1,
+    warnPercent: 50,
+    criticalPercent: 50,
+    resetHourUTC: 23,
+  })
+  assert.equal(normalizeConfig({ dailyLimit: "abc" }).dailyLimit, DEFAULT_CONFIG.dailyLimit)
+  assert.equal(normalizeConfig({ criticalPercent: 200 }).criticalPercent, 100)
+})
+
+test("empty day is ok with zeroed counters", () => {
+  const m = computeMeter({ now: T0, requests: [], limits: [], config })
+  assert.equal(m.requests, 0)
+  assert.equal(m.totalTokens, 0)
+  assert.equal(m.limit, 200)
+  assert.equal(m.source, "configured")
+  assert.equal(m.percent, 0)
+  assert.equal(m.status, "ok")
+  assert.equal(m.resetsInMs, undefined)
+  assert.equal(meterLabel(m), "Free 0/200 · 0% · 0 tok")
+})
+
+test("requests from a previous usage day are ignored", () => {
+  const yesterday = T0 - 24 * MS_HOUR
+  const m = computeMeter({
+    now: T0,
+    requests: [req(yesterday, 500), req(T0 - 1000, 10)],
+    limits: [],
+    config,
+  })
+  assert.equal(m.requests, 1)
+  assert.equal(m.totalTokens, 10)
+  assert.equal(m.status, "ok")
+})
+
+test("warn and critical thresholds", () => {
+  const ok = computeMeter({ now: T0, requests: requestsAt(T0 - 500_000, 159), limits: [], config })
+  assert.equal(ok.status, "ok")
+  assert.equal(ok.percent, 80) // 79.5 rounds to 80, but status uses exact math
+
+  const warn = computeMeter({ now: T0, requests: requestsAt(T0 - 500_000, 160), limits: [], config })
+  assert.equal(warn.status, "warn")
+  assert.equal(warn.percent, 80)
+
+  const critical = computeMeter({ now: T0, requests: requestsAt(T0 - 500_000, 190), limits: [], config })
+  assert.equal(critical.status, "critical")
+  assert.equal(critical.percent, 95)
+})
+
+test("learned cap overrides the configured limit", () => {
+  const m = computeMeter({
+    now: T0,
+    requests: requestsAt(T0 - 500_000, 82),
+    limits: [],
+    config,
+    learnedCap: 87,
+  })
+  assert.equal(m.limit, 87)
+  assert.equal(m.source, "learned")
+  assert.equal(m.percent, 94)
+  assert.equal(m.status, "warn")
+  assert.equal(meterLabel(m), "Free 82/87* · 94% · 820 tok")
+})
+
+test("an active 429 marks the meter limited and counts down to retry", () => {
+  const retryAfterMs = 50 * MS_MINUTE
+  const limits: FreeLimitEvent[] = [{ time: T0 - 10 * MS_MINUTE, retryAfterMs }]
+  const m = computeMeter({ now: T0, requests: requestsAt(T0 - 20 * MS_MINUTE, 30), limits, config })
+  assert.equal(m.status, "limited")
+  assert.equal(m.limitedUntil, T0 - 10 * MS_MINUTE + retryAfterMs)
+  assert.equal(m.resetsInMs, 40 * MS_MINUTE)
+  assert.equal(meterLabel(m), "Free limit hit · resets in 40m 00s")
+})
+
+test("an active 429 without retry hint stays limited until day reset", () => {
+  const limits: FreeLimitEvent[] = [{ time: T0 - MS_MINUTE }]
+  const m = computeMeter({ now: T0, requests: [], limits, config })
+  assert.equal(m.status, "limited")
+  assert.equal(m.resetsInMs, 12 * MS_HOUR)
+})
+
+test("expired 429 is no longer limited", () => {
+  const limits: FreeLimitEvent[] = [{ time: T0 - 2 * MS_HOUR, retryAfterMs: MS_HOUR }]
+  const m = computeMeter({ now: T0, requests: requestsAt(T0 - 3 * MS_HOUR, 30), limits, config })
+  assert.equal(m.status, "ok")
+  assert.equal(m.resetsInMs, undefined)
+})
+
+test("a success after a 429 clears the limited state", () => {
+  const limits: FreeLimitEvent[] = [{ time: T0 - 30 * MS_MINUTE, retryAfterMs: MS_HOUR }]
+  const m = computeMeter({
+    now: T0,
+    requests: [...requestsAt(T0 - 40 * MS_MINUTE, 5), req(T0 - 5 * MS_MINUTE, 1)],
+    limits,
+    config,
+  })
+  assert.equal(m.status, "ok")
+})
+
+test("observeCap learns the highest request count seen before a 429", () => {
+  const day1 = Date.UTC(2026, 11, 17, 0, 0, 0)
+  const day2 = Date.UTC(2026, 11, 18, 0, 0, 0)
+  const limits: FreeLimitEvent[] = [
+    { time: day1 + 10 * MS_HOUR, retryAfterMs: 5 * MS_HOUR },
+    { time: day2 + 10 * MS_HOUR, retryAfterMs: 5 * MS_HOUR },
+  ]
+  const requests: UsageRequest[] = [
+    ...Array.from({ length: 5 }, (_, i) => req(day1 + 9 * MS_HOUR + i * 1000)),
+    // after the first 429, not part of the learned count for that event
+    req(day1 + 16 * MS_HOUR),
+    ...Array.from({ length: 9 }, (_, i) => req(day2 + 8 * MS_HOUR + i * 1000)),
+    // previous day's request must not count toward day2's cap
+    // (it was already counted for day1 above)
+  ]
+  const cap = observeCap(requests, limits, 0)
+  assert.deepEqual(cap, { cap: 9, at: day2 + 10 * MS_HOUR, dayStart: day2 })
+})
+
+test("observeCap returns undefined with no useful 429 history", () => {
+  assert.equal(observeCap([], [], 0), undefined)
+  assert.equal(observeCap([req(T0)], [], 0), undefined)
+  assert.equal(observeCap([], [{ time: T0 }], 0), undefined)
+})
+
+test("formatTokens compacts values", () => {
+  assert.equal(formatTokens(0), "0")
+  assert.equal(formatTokens(999), "999")
+  assert.equal(formatTokens(1000), "1k")
+  assert.equal(formatTokens(1234), "1.2k")
+  assert.equal(formatTokens(12345), "12.3k")
+  assert.equal(formatTokens(123456), "123k")
+  assert.equal(formatTokens(1_234_567), "1.2M")
+  assert.equal(formatTokens(23_456_789), "23.5M")
+  assert.equal(formatTokens(1_500_000_000), "1.5B")
+  assert.equal(formatTokens(-5), "0")
+  assert.equal(formatTokens(Number.NaN), "0")
+})
+
+test("formatDuration renders human readable countdowns", () => {
+  assert.equal(formatDuration(5_000), "5s")
+  assert.equal(formatDuration(65_000), "1m 05s")
+  assert.equal(formatDuration(MS_HOUR), "1h 00m")
+  assert.equal(formatDuration(MS_HOUR + 5 * MS_MINUTE), "1h 05m")
+  assert.equal(formatDuration(90_000_000), "1d 1h")
+  assert.equal(formatDuration(-100), "0s")
+})
+
+test("meterDetails explains the state", () => {
+  const m = computeMeter({ now: T0, requests: requestsAt(T0 - 500_000, 82), limits: [], config, learnedCap: 87 })
+  const text = meterDetails(m, config)
+  assert.match(text, /Used today: 82 \/ 87 requests \(94%\)/)
+  assert.match(text, /learned from an observed 429/)
+  assert.match(text, /Configured fallback: 200/)
+  assert.match(text, /Warnings at 80% and 95%/)
+  assert.match(text, /5 requests left today/)
+  assert.match(text, /Resets: 2026-12-20 00:00 UTC/)
+})

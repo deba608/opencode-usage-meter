@@ -1,0 +1,306 @@
+/**
+ * Pure usage-accounting logic for the OpenCode Free meter.
+ * No I/O, no runtime imports: safe to unit test under Node or run under Bun.
+ */
+
+export interface TokenCounts {
+  readonly input: number
+  readonly output: number
+  readonly reasoning: number
+  readonly cacheRead: number
+  readonly cacheWrite: number
+}
+
+export const ZERO_TOKENS: TokenCounts = Object.freeze({
+  input: 0,
+  output: 0,
+  reasoning: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+})
+
+export interface UsageRequest {
+  readonly time: number
+  readonly modelID: string
+  readonly tokens: TokenCounts
+}
+
+export interface FreeLimitEvent {
+  readonly time: number
+  /** Server-provided retry hint (ms) from the 429 response, when present. */
+  readonly retryAfterMs?: number
+}
+
+export type MeterStatus = "ok" | "warn" | "critical" | "limited"
+
+export interface MeterConfig {
+  readonly dailyLimit: number
+  readonly warnPercent: number
+  readonly criticalPercent: number
+  readonly resetHourUTC: number
+}
+
+export const DEFAULT_CONFIG: MeterConfig = {
+  dailyLimit: 200,
+  warnPercent: 80,
+  criticalPercent: 95,
+  resetHourUTC: 0,
+}
+
+export const MS_MINUTE = 60_000
+export const MS_HOUR = 60 * MS_MINUTE
+export const MS_DAY = 24 * MS_HOUR
+
+function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof value === "number" ? value : Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.min(max, Math.max(min, Math.round(n)))
+}
+
+/** Build a validated config from plugin options or a storage object. */
+export function normalizeConfig(options: Record<string, unknown> = {}): MeterConfig {
+  const warnPercent = clampInt(options.warnPercent, DEFAULT_CONFIG.warnPercent, 1, 99)
+  const criticalPercent = clampInt(
+    options.criticalPercent,
+    DEFAULT_CONFIG.criticalPercent,
+    warnPercent,
+    100,
+  )
+  return {
+    dailyLimit: clampInt(options.dailyLimit, DEFAULT_CONFIG.dailyLimit, 1, 100_000),
+    warnPercent,
+    criticalPercent,
+    resetHourUTC: clampInt(options.resetHourUTC, DEFAULT_CONFIG.resetHourUTC, 0, 23),
+  }
+}
+
+/**
+ * Whether an assistant step counts against the OpenCode Free pool.
+ * Free models are served with `providerID: "opencode"` and cost $0, and/or
+ * carry an explicit `-free` model ID suffix.
+ */
+export function isOpenCodeFreeModel(
+  providerID: unknown,
+  modelID: unknown,
+  cost?: unknown,
+): boolean {
+  if (providerID !== "opencode") return false
+  if (typeof modelID !== "string" || modelID.length === 0) return false
+  if (/-free$/i.test(modelID)) return true
+  return typeof cost === "number" && cost === 0
+}
+
+/** Start timestamp of the current usage day, honouring the reset hour (UTC). */
+export function dayStart(now: number, resetHourUTC = 0): number {
+  const d = new Date(now)
+  const start = Date.UTC(
+    d.getUTCFullYear(),
+    d.getUTCMonth(),
+    d.getUTCDate(),
+    resetHourUTC,
+    0,
+    0,
+    0,
+  )
+  return now >= start ? start : start - MS_DAY
+}
+
+export function addTokens(a: TokenCounts, b: TokenCounts): TokenCounts {
+  return {
+    input: a.input + b.input,
+    output: a.output + b.output,
+    reasoning: a.reasoning + b.reasoning,
+    cacheRead: a.cacheRead + b.cacheRead,
+    cacheWrite: a.cacheWrite + b.cacheWrite,
+  }
+}
+
+export function totalTokens(t: TokenCounts): number {
+  return t.input + t.output + t.reasoning + t.cacheRead + t.cacheWrite
+}
+
+export interface MeterInput {
+  readonly now: number
+  readonly requests: readonly UsageRequest[]
+  readonly limits: readonly FreeLimitEvent[]
+  readonly config: MeterConfig
+  /** Highest request count observed when a 429 fired; overrides config.dailyLimit. */
+  readonly learnedCap?: number | null
+}
+
+export interface Meter {
+  readonly now: number
+  readonly dayStart: number
+  readonly nextReset: number
+  readonly requests: number
+  readonly tokens: TokenCounts
+  readonly totalTokens: number
+  readonly limit: number
+  readonly source: "configured" | "learned"
+  readonly percent: number
+  readonly status: MeterStatus
+  readonly limitedUntil?: number
+  readonly resetsInMs?: number
+  readonly lastLimitAt?: number
+}
+
+export function computeMeter(input: MeterInput): Meter {
+  const { config, now } = input
+  const start = dayStart(now, config.resetHourUTC)
+  const nextReset = start + MS_DAY
+
+  let requests = 0
+  let tokens: TokenCounts = ZERO_TOKENS
+  let lastSuccessAt = -Infinity
+  for (const r of input.requests) {
+    if (r.time < start || r.time > now) continue
+    requests++
+    tokens = addTokens(tokens, r.tokens)
+    if (r.time > lastSuccessAt) lastSuccessAt = r.time
+  }
+
+  const dayLimits = input.limits
+    .filter((l) => l.time >= start && l.time <= now)
+    .sort((a, b) => a.time - b.time)
+  const lastLimit = dayLimits.length > 0 ? dayLimits[dayLimits.length - 1] : undefined
+
+  let active = false
+  let limitedUntil: number | undefined
+  if (lastLimit) {
+    const expired =
+      lastLimit.retryAfterMs !== undefined && now >= lastLimit.time + lastLimit.retryAfterMs
+    const recovered = lastSuccessAt > lastLimit.time
+    active = !expired && !recovered
+    if (active) {
+      limitedUntil =
+        lastLimit.retryAfterMs !== undefined
+          ? lastLimit.time + lastLimit.retryAfterMs
+          : nextReset
+    }
+  }
+
+  const learned =
+    typeof input.learnedCap === "number" && Number.isFinite(input.learnedCap) && input.learnedCap > 0
+      ? Math.round(input.learnedCap)
+      : null
+  const limit = learned ?? config.dailyLimit
+  const source: Meter["source"] = learned !== null ? "learned" : "configured"
+  const percent = limit > 0 ? Math.round((requests / limit) * 100) : 0
+
+  let status: MeterStatus = "ok"
+  if (active) status = "limited"
+  else if (requests * 100 >= limit * config.criticalPercent) status = "critical"
+  else if (requests * 100 >= limit * config.warnPercent) status = "warn"
+
+  return {
+    now,
+    dayStart: start,
+    nextReset,
+    requests,
+    tokens,
+    totalTokens: totalTokens(tokens),
+    limit,
+    source,
+    percent,
+    status,
+    limitedUntil,
+    resetsInMs: active ? Math.max(0, (limitedUntil ?? nextReset) - now) : undefined,
+    lastLimitAt: lastLimit?.time,
+  }
+}
+
+export interface ObservedCap {
+  readonly cap: number
+  readonly at: number
+  readonly dayStart: number
+}
+
+/**
+ * Auto-learn the effective daily cap: at each observed `FreeUsageLimitError`,
+ * count the successful free requests made earlier that same usage day. The
+ * highest such count across history is the learned cap.
+ */
+export function observeCap(
+  requests: readonly UsageRequest[],
+  limits: readonly FreeLimitEvent[],
+  resetHourUTC = 0,
+): ObservedCap | undefined {
+  let best: ObservedCap | undefined
+  for (const limit of limits) {
+    const start = dayStart(limit.time, resetHourUTC)
+    let count = 0
+    for (const r of requests) {
+      if (r.time >= start && r.time <= limit.time) count++
+    }
+    if (count <= 0) continue
+    if (!best || count > best.cap) {
+      best = { cap: count, at: limit.time, dayStart: start }
+    }
+  }
+  return best
+}
+
+function trimNumber(x: number): string {
+  if (x >= 100) return String(Math.round(x))
+  if (x >= 10) return x.toFixed(1).replace(/\.0$/, "")
+  return x.toFixed(1).replace(/\.0$/, "")
+}
+
+export function formatTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0"
+  if (n >= 1_000_000_000) return `${trimNumber(n / 1_000_000_000)}B`
+  if (n >= 1_000_000) return `${trimNumber(n / 1_000_000)}M`
+  if (n >= 1_000) return `${trimNumber(n / 1_000)}k`
+  return String(Math.round(n))
+}
+
+export function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000))
+  const days = Math.floor(total / 86_400)
+  const hours = Math.floor((total % 86_400) / 3_600)
+  const minutes = Math.floor((total % 3_600) / 60)
+  const seconds = total % 60
+  if (days > 0) return `${days}d ${hours}h`
+  if (hours > 0) return `${hours}h ${String(minutes).padStart(2, "0")}m`
+  if (minutes > 0) return `${minutes}m ${String(seconds).padStart(2, "0")}s`
+  return `${seconds}s`
+}
+
+/** One-line meter rendered in the TUI footer/status slots. */
+export function meterLabel(meter: Meter): string {
+  if (meter.status === "limited") {
+    const reset =
+      meter.resetsInMs !== undefined ? ` · resets in ${formatDuration(meter.resetsInMs)}` : ""
+    return `Free limit hit${reset}`
+  }
+  const cap = meter.source === "learned" ? `${meter.limit}*` : `${meter.limit}`
+  return `Free ${meter.requests}/${cap} · ${meter.percent}% · ${formatTokens(meter.totalTokens)} tok`
+}
+
+/** Multi-line report shown by the "Usage: show free limit status" command. */
+export function meterDetails(meter: Meter, config: MeterConfig): string {
+  const t = meter.tokens
+  const lines: string[] = []
+  lines.push(`Used today: ${meter.requests} / ${meter.limit} requests (${meter.percent}%)`)
+  lines.push(
+    `Cap: ${meter.limit} requests (${meter.source === "learned" ? "learned from an observed 429; * marks it" : "configured"})`,
+  )
+  if (meter.source === "learned" && config.dailyLimit !== meter.limit) {
+    lines.push(`Configured fallback: ${config.dailyLimit}`)
+  }
+  lines.push(`Tokens: ${formatTokens(meter.totalTokens)} total`)
+  lines.push(
+    `  input ${formatTokens(t.input)} · output ${formatTokens(t.output)} · reasoning ${formatTokens(t.reasoning)} · cache read ${formatTokens(t.cacheRead)} · cache write ${formatTokens(t.cacheWrite)}`,
+  )
+  lines.push(`Warnings at ${config.warnPercent}% and ${config.criticalPercent}%`)
+  if (meter.status === "limited") {
+    lines.push(
+      `Status: LIMIT REACHED${meter.resetsInMs !== undefined ? ` — resets in ${formatDuration(meter.resetsInMs)}` : ""}`,
+    )
+  } else {
+    const left = Math.max(0, meter.limit - meter.requests)
+    lines.push(`Status: ${meter.status.toUpperCase()} — ${left} requests left today`)
+  }
+  lines.push(`Resets: ${new Date(meter.nextReset).toISOString().slice(0, 16).replace("T", " ")} UTC`)
+  return lines.join("\n")
+}
