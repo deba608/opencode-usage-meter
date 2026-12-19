@@ -1,0 +1,30 @@
+{
+  "name": "opencode-usage-meter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "In-app TUI usage meter for OpenCode Free models with pre-limit warnings",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.tsx"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "PLAN.md"
+  ],
+  "scripts": {
+    "test": "node --test test/",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.4.2",
+    "@opencode/theme": "2.4.2",
+    "@opentui/core": "0.9.9",
+    "@opentui/solid": "0.9.9",
+    "@types/node": "^24.12.2",
+    "solid-js": "^1.9.17",
+    "typescript": "^6.0.2"
+  }
+}
