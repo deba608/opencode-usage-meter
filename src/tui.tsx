@@ -281,7 +281,7 @@ export default Plugin.define({
         return context.theme.text.feedback.error.base
       }
       if (status === "warn") return context.theme.text.feedback.warning.base
-      return context.theme.text.muted.base
+      return context.theme.text.muted
     }
 
     const unregisterHome = context.ui.slot({
