@@ -2,8 +2,27 @@
   "name": "opencode-usage-meter",
   "version": "0.1.0",
   "private": true,
-  "description": "In-app usage meter for OpenCode Free models in the terminal TUI and OpenCode Desktop",
+  "description": "In-app usage meter for OpenCode Free models with auto-learned caps, pre-limit warnings, and TUI/Desktop support",
   "license": "MIT",
+  "author": "Debashish Pradhan (https://github.com/deba608)",
+  "homepage": "https://github.com/deba608/opencode-usage-meter#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deba608/opencode-usage-meter.git"
+  },
+  "bugs": {
+    "url": "https://github.com/deba608/opencode-usage-meter/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "usage-meter",
+    "tui",
+    "desktop",
+    "rate-limit",
+    "sqlite",
+    "typescript"
+  ],
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
@@ -14,7 +33,8 @@
     "src",
     "gui",
     "README.md",
-    "PLAN.md"
+    "PLAN.md",
+    "LICENSE"
   ],
   "scripts": {
     "test": "node --test test/",
