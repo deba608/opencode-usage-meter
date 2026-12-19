@@ -5,12 +5,13 @@ const EMPTY_INPUT = { type: "object" as const, additionalProperties: false as co
 const NOTICE_SCHEMA = {
   type: "object" as const,
   properties: {
+    id: { type: "string" as const },
     title: { type: "string" as const },
     message: { type: "string" as const },
     variant: { type: "string" as const, enum: ["info", "warning", "error"] },
     duration: { type: "number" as const },
   },
-  required: ["title", "message", "variant", "duration"] as const,
+  required: ["id", "title", "message", "variant", "duration"] as const,
   additionalProperties: false as const,
 }
 
@@ -29,7 +30,7 @@ const SNAPSHOT_SCHEMA = {
     updatedAt: { type: "number" as const },
     refreshMs: { type: "number" as const },
     configuredLimit: { type: "number" as const },
-    notice: NOTICE_SCHEMA,
+    notices: { type: "array" as const, items: NOTICE_SCHEMA },
   },
   required: [
     "ok",
@@ -44,6 +45,7 @@ const SNAPSHOT_SCHEMA = {
     "updatedAt",
     "refreshMs",
     "configuredLimit",
+    "notices",
   ] as const,
   additionalProperties: false as const,
 }
@@ -51,8 +53,9 @@ const SNAPSHOT_SCHEMA = {
 /**
  * Server RPC contract for the desktop GUI part.
  *
- * `snapshot` reads the usage database and returns the current meter plus any
- * toast notice; `forgetLearned` drops the learned cap and returns a snapshot.
+ * `snapshot` reads the usage database and returns the current meter plus
+ * toast notices, repeated under the same id for a few polls so that every window
+ * shows each one once; `forgetLearned` drops the learned cap and returns a snapshot.
  */
 export const UsageMeterRpc = Rpc.define({
   id: "usage-meter",

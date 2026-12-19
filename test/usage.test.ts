@@ -302,5 +302,26 @@ test("meterDetails explains the state", () => {
   assert.match(text, /Configured fallback: 200/)
   assert.match(text, /Warnings at 80% and 95%/)
   assert.match(text, /5 requests left today/)
-  assert.match(text, /Resets: 2026-12-20 00:00 UTC/)
+  assert.match(text, /Daily count resets: 2026-12-20 00:00 UTC/)
+})
+
+test("a 429 stays active past midnight until its retry time ends", () => {
+  const midnight = Date.UTC(2026, 11, 20, 0, 0, 0)
+  const limits: FreeLimitEvent[] = [{ time: midnight - MS_HOUR, retryAfterMs: 90 * MS_MINUTE }]
+  const yesterday = requestsAt(midnight - 2 * MS_HOUR, 50)
+  const at = (now: number, requests = yesterday) => computeMeter({ now, requests, limits, config })
+
+  const carried = at(midnight + 10 * MS_MINUTE)
+  assert.equal(carried.status, "limited")
+  assert.equal(carried.resetsInMs, 20 * MS_MINUTE)
+  assert.equal(carried.requests, 0) // the daily count still resets
+
+  assert.equal(at(midnight + 30 * MS_MINUTE).status, "ok")
+  // A success after the 429 clears it, on either side of midnight.
+  assert.equal(at(midnight + 10 * MS_MINUTE, [...yesterday, req(midnight - MS_MINUTE)]).status, "ok")
+  assert.equal(at(midnight + 10 * MS_MINUTE, [...yesterday, req(midnight + MS_MINUTE)]).status, "ok")
+
+  // Without a retry hint the limit still ends at the daily reset.
+  const noHint = computeMeter({ now: midnight + MS_MINUTE, requests: [], limits: [{ time: midnight - MS_HOUR }], config })
+  assert.equal(noHint.status, "ok")
 })

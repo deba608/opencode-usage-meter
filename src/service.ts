@@ -1,4 +1,4 @@
-import { defaultConfigPath, readConfigFile } from "./config.ts"
+import { configErrorDetail, configErrorToast, defaultConfigPath, readConfigFile } from "./config.ts"
 import { loadUsage, resolveDbPath } from "./db.ts"
 import { createCapScanner } from "./learn.ts"
 import {
@@ -10,10 +10,11 @@ import {
 } from "./state.ts"
 import {
   computeMeter,
-  dayStart,
   DEFAULT_CONFIG,
   meterDetails,
   meterLabel,
+  meterSince,
+  MS_MINUTE,
   normalizeConfig,
   type MeterConfig,
   type MeterStatus,
@@ -22,6 +23,8 @@ import {
 export type SnapshotStatus = MeterStatus | "error"
 
 export interface SnapshotNotice {
+  /** Stable across repeats, so each window can show a notice once. */
+  readonly id: string
   readonly title: string
   readonly message: string
   readonly variant: "info" | "warning" | "error"
@@ -42,7 +45,7 @@ export interface Snapshot {
   readonly updatedAt: number
   readonly refreshMs: number
   readonly configuredLimit: number
-  readonly notice?: SnapshotNotice
+  readonly notices: readonly SnapshotNotice[]
 }
 
 export interface SavedStateStorage {
@@ -61,6 +64,16 @@ export interface MeterServiceOptions {
 
 export const SAVED_STATE_KEY = "usage-meter.saved"
 const DEFAULT_REFRESH_MS = 30_000
+/** Repeat a notice for this many polls, so one lost reply does not lose it. */
+const NOTICE_POLLS = 3
+const MIN_NOTICE_MS = 2 * MS_MINUTE
+
+interface ActiveNotice {
+  readonly notice: SnapshotNotice
+  readonly until: number
+  /** Meter status the notice belongs to; it is dropped when the status changes. */
+  readonly status?: MeterStatus
+}
 
 function nonNegative(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback
@@ -92,6 +105,9 @@ export class MeterService {
   private readonly storage: SavedStateStorage
   private readonly now: () => number
   private saved: SavedState | undefined
+  private usageNotice: ActiveNotice | undefined
+  private configNotice: ActiveNotice | undefined
+  private configError: string | undefined
   private readonly scanCap: ReturnType<typeof createCapScanner>
   private tail: Promise<unknown> = Promise.resolve()
 
@@ -126,12 +142,16 @@ export class MeterService {
       if (!snapshot.ok) return snapshot
       return {
         ...snapshot,
-        notice: {
-          title: "OpenCode Free usage",
-          message: `Forgot the learned cap. Using the configured limit of ${snapshot.configuredLimit} requests/day.`,
-          variant: "info",
-          duration: 5_000,
-        },
+        notices: [
+          ...snapshot.notices,
+          {
+            id: `forget:${now}`,
+            title: "OpenCode Free usage",
+            message: `Forgot the learned cap. Using the configured limit of ${snapshot.configuredLimit} requests/day.`,
+            variant: "info" as const,
+            duration: 5_000,
+          },
+        ],
       }
     })
   }
@@ -172,17 +192,17 @@ export class MeterService {
     let refreshMs = DEFAULT_REFRESH_MS
     let rawConfig: Record<string, unknown> = {}
     try {
-      rawConfig = { ...(await readConfigFile(this.configPath)), ...this.options }
+      const file = await readConfigFile(this.configPath)
+      rawConfig = { ...file.values, ...this.options }
       config = normalizeConfig(rawConfig)
       refreshMs = clampRefreshMs(rawConfig.refreshMs, DEFAULT_REFRESH_MS)
 
       const saved = await this.loadSaved()
-      const start = dayStart(now, config.resetHourUTC)
-      const today = await loadUsage(this.dbPath, { sinceMs: start })
+      const recent = await loadUsage(this.dbPath, { sinceMs: meterSince(now, config.resetHourUTC) })
 
       const observed = await this.scanCap({
         now,
-        todayLimits: today.limits,
+        recentLimits: recent.limits,
         resetHourUTC: config.resetHourUTC,
         learnAfter: saved.learnAfter,
       })
@@ -197,8 +217,8 @@ export class MeterService {
 
       const meter = computeMeter({
         now,
-        requests: today.requests,
-        limits: today.limits,
+        requests: recent.requests,
+        limits: recent.limits,
         config,
         learnedCap: learned.learnedCap > 0 ? learned.learnedCap : null,
       })
@@ -212,14 +232,22 @@ export class MeterService {
       }
       if (dirty) await this.persist()
 
-      const notice: SnapshotNotice | undefined = decision.toast
-        ? {
-            title: decision.toast.title,
-            message: decision.toast.message,
-            variant: decision.toast.variant,
-            duration: decision.toast.duration,
-          }
-        : undefined
+      const until = now + Math.max(MIN_NOTICE_MS, NOTICE_POLLS * refreshMs)
+      if (decision.toast) {
+        const id = `${meter.status}:${meter.status === "limited" ? meter.lastLimitAt : meter.dayStart}`
+        this.usageNotice = { notice: { id, ...decision.toast }, until, status: meter.status }
+      }
+      if (file.error !== this.configError) {
+        this.configError = file.error
+        this.configNotice = file.error
+          ? { notice: { id: `config:${now}`, ...configErrorToast(file.error) }, until }
+          : undefined
+      }
+      const notices = [this.usageNotice, this.configNotice]
+        .filter((active) => active !== undefined)
+        .filter((active) => now < active.until && (active.status ?? meter.status) === meter.status)
+        .map((active) => active.notice)
+      const detail = meterDetails(meter, config, learned.learnedFrom > 0 ? learned.learnedFrom : undefined)
 
       return {
         ok: true,
@@ -230,11 +258,11 @@ export class MeterService {
         limit: meter.limit,
         totalTokens: meter.totalTokens,
         source: meter.source,
-        detail: meterDetails(meter, config, learned.learnedFrom > 0 ? learned.learnedFrom : undefined),
+        detail: file.error ? `${detail}\n${configErrorDetail(this.configPath, file.error)}` : detail,
         updatedAt: now,
         refreshMs,
         configuredLimit: config.dailyLimit,
-        ...(notice ? { notice } : {}),
+        notices,
       }
     } catch (error) {
       return {
@@ -254,6 +282,7 @@ export class MeterService {
         updatedAt: now,
         refreshMs,
         configuredLimit: config.dailyLimit,
+        notices: [],
       }
     }
   }

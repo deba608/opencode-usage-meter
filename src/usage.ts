@@ -119,6 +119,11 @@ export function totalTokens(t: TokenCounts): number {
   return t.input + t.output + t.reasoning + t.cacheRead + t.cacheWrite
 }
 
+/** Earliest row `computeMeter` needs: the previous day's 429s can still be active. */
+export function meterSince(now: number, resetHourUTC = 0): number {
+  return dayStart(now, resetHourUTC) - MS_DAY
+}
+
 export interface MeterInput {
   readonly now: number
   readonly requests: readonly UsageRequest[]
@@ -161,10 +166,11 @@ export function computeMeter(input: MeterInput): Meter {
   let lastSuccessAt = -Infinity
   const modelTotals = new Map<string, { requests: number; totalTokens: number }>()
   for (const r of input.requests) {
-    if (r.time < start || r.time > now) continue
+    if (r.time > now) continue
+    if (r.time > lastSuccessAt) lastSuccessAt = r.time
+    if (r.time < start) continue
     requests++
     tokens = addTokens(tokens, r.tokens)
-    if (r.time > lastSuccessAt) lastSuccessAt = r.time
     const prev = modelTotals.get(r.modelID) ?? { requests: 0, totalTokens: 0 }
     prev.requests++
     prev.totalTokens += totalTokens(r.tokens)
@@ -174,15 +180,20 @@ export function computeMeter(input: MeterInput): Meter {
     .map(([modelID, stats]) => ({ modelID, requests: stats.requests, totalTokens: stats.totalTokens }))
     .sort((a, b) => b.requests - a.requests || b.totalTokens - a.totalTokens || a.modelID.localeCompare(b.modelID))
 
-  const dayLimits = input.limits
-    .filter((l) => l.time >= start && l.time <= now)
+  // An earlier day's 429 still applies while its retry time runs past the reset.
+  const relevantLimits = input.limits
+    .filter(
+      (l) =>
+        l.time <= now &&
+        (l.time >= start || (l.retryAfterMs !== undefined && l.time + l.retryAfterMs > now)),
+    )
     .sort((a, b) => {
       if (a.time !== b.time) return a.time - b.time
       const aHas = a.retryAfterMs !== undefined ? 1 : 0
       const bHas = b.retryAfterMs !== undefined ? 1 : 0
       return aHas - bHas
     })
-  const lastLimit = dayLimits.length > 0 ? dayLimits[dayLimits.length - 1] : undefined
+  const lastLimit = relevantLimits[relevantLimits.length - 1]
 
   let active = false
   let limitedUntil: number | undefined
@@ -347,7 +358,7 @@ export function meterDetails(meter: Meter, config: MeterConfig, learnedFrom?: nu
   lines.push(`Warnings at ${config.warnPercent}% and ${config.criticalPercent}%`)
   if (meter.status === "limited") {
     lines.push(
-      `Status: LIMIT REACHED${meter.resetsInMs !== undefined ? ` — resets in ${formatDuration(meter.resetsInMs)}` : ""}`,
+      `Status: LIMIT REACHED${meter.resetsInMs !== undefined ? ` — try again in ${formatDuration(meter.resetsInMs)}` : ""}`,
     )
   } else {
     const left = Math.max(0, meter.limit - meter.requests)
@@ -369,6 +380,6 @@ export function meterDetails(meter: Meter, config: MeterConfig, learnedFrom?: nu
       }
     }
   }
-  lines.push(`Resets: ${new Date(meter.nextReset).toISOString().slice(0, 16).replace("T", " ")} UTC`)
+  lines.push(`Daily count resets: ${new Date(meter.nextReset).toISOString().slice(0, 16).replace("T", " ")} UTC`)
   return lines.join("\n")
 }

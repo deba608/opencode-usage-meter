@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { defaultConfigPath, readConfigFile } from "./config.ts"
+import { configErrorDetail, configErrorToast, defaultConfigPath, readConfigFile } from "./config.ts"
 import { loadUsage, resolveDbPath } from "./db.ts"
 import { createCapScanner } from "./learn.ts"
 import {
@@ -11,10 +11,10 @@ import {
 } from "./state.ts"
 import {
   computeMeter,
-  dayStart,
   DEFAULT_CONFIG,
   meterDetails,
   meterLabel,
+  meterSince,
   normalizeConfig,
   type Meter,
   type MeterConfig,
@@ -82,6 +82,7 @@ export default Plugin.define({
     let activeRefresh: Promise<void> | undefined
     let refreshQueued = false
     let lastMeter: Meter | undefined
+    let configError: string | undefined
 
     const [saved, updateSaved] = context.storage.store<SavedState>("usage-meter.saved", {
       initial: DEFAULT_SAVED_STATE,
@@ -133,17 +134,19 @@ export default Plugin.define({
     async function runRefresh(): Promise<void> {
       try {
         // Re-read the config file so edits apply without restarting OpenCode.
-        const rawConfig = { ...(await readConfigFile(configPath)), ...options }
+        const file = await readConfigFile(configPath)
+        if (file.error && file.error !== configError) context.ui.toast.show(configErrorToast(file.error))
+        configError = file.error
+        const rawConfig = { ...file.values, ...options }
         config = normalizeConfig(rawConfig)
         scheduleTimer(clampRefreshMs(rawConfig.refreshMs, 30_000))
         const now = Date.now()
-        const start = dayStart(now, config.resetHourUTC)
-        const today = await loadUsage(dbPath, { sinceMs: start })
+        const recent = await loadUsage(dbPath, { sinceMs: meterSince(now, config.resetHourUTC) })
 
         const learned = learn(
           await scanCap({
             now,
-            todayLimits: today.limits,
+            recentLimits: recent.limits,
             resetHourUTC: config.resetHourUTC,
             learnAfter: saved.learnAfter,
           }),
@@ -151,8 +154,8 @@ export default Plugin.define({
 
         const meter = computeMeter({
           now,
-          requests: today.requests,
-          limits: today.limits,
+          requests: recent.requests,
+          limits: recent.limits,
           config,
           learnedCap: learned.cap ?? null,
         })
@@ -166,7 +169,8 @@ export default Plugin.define({
           draft.limit = meter.limit
           draft.totalTokens = meter.totalTokens
           draft.source = meter.source
-          draft.detail = meterDetails(meter, config, learned.from)
+          const detail = meterDetails(meter, config, learned.from)
+          draft.detail = file.error ? `${detail}\n${configErrorDetail(configPath, file.error)}` : detail
           draft.updatedAt = now
         })
         announce(meter)

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="288" viewBox="0 0 1024 288" role="img" aria-label="OpenCode Usage Meter">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1220"/>
+      <stop offset="1" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="needle" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#E2E8F0"/>
+      <stop offset="1" stop-color="#94A3B8"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1024" height="288" rx="28" fill="url(#bg)"/>
+  <rect x="0.5" y="0.5" width="1023" height="287" rx="27.5" fill="none" stroke="#334155"/>
+
+  <!-- gauge -->
+  <g fill="none" stroke-width="18" stroke-linecap="round">
+    <path d="M 120 170 A 56 56 0 0 1 193.3 116.7" stroke="#22C55E"/>
+    <path d="M 193.3 116.7 A 56 56 0 0 1 225.9 144.6" stroke="#F59E0B"/>
+    <path d="M 225.9 144.6 A 56 56 0 0 1 232 170" stroke="#EF4444"/>
+  </g>
+  <line x1="176" y1="170" x2="208.4" y2="146.5" stroke="url(#needle)" stroke-width="9" stroke-linecap="round"/>
+  <circle cx="176" cy="170" r="9" fill="#E2E8F0"/>
+
+  <!-- wordmark -->
+  <text x="300" y="152" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Arial, sans-serif" font-size="54" font-weight="800" fill="#F8FAFC">OpenCode Usage Meter</text>
+  <text x="302" y="198" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Arial, sans-serif" font-size="22" fill="#94A3B8">Live free-tier metering, pre-limit warnings &amp; auto-learned caps — inside OpenCode</text>
+  <text x="302" y="244" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="20" fill="#86EFAC">Free 82/87* · 94% · 1.2M tok</text>
+</svg>

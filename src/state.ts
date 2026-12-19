@@ -79,7 +79,6 @@ export function decideAnnouncement(
   if (meter.dayStart !== warningDay) {
     warningDay = meter.dayStart
     warnedLevel = 0
-    notifiedLimitAt = 0
   }
 
   if (meter.status === "limited") {
@@ -97,7 +96,8 @@ export function decideAnnouncement(
         duration: 12_000,
       }
     }
-    warnedLevel = 2
+    // A limit carried over from yesterday must not mute today's warnings.
+    if (at >= meter.dayStart) warnedLevel = 2
   } else {
     const left = Math.max(0, meter.limit - meter.requests)
     if (meter.status === "critical" && warnedLevel < 2) {

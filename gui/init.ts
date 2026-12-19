@@ -4,6 +4,7 @@ import ui from "@opencode/ui"
 type SnapshotStatus = "ok" | "warn" | "critical" | "limited" | "error"
 
 interface SnapshotNotice {
+  id: string
   title: string
   message: string
   variant: "info" | "warning" | "error"
@@ -23,7 +24,7 @@ interface Snapshot {
   updatedAt: number
   refreshMs: number
   configuredLimit: number
-  notice?: SnapshotNotice
+  notices: SnapshotNotice[]
 }
 
 interface StripHandlers {
@@ -55,7 +56,8 @@ function isSnapshot(value: unknown): value is Snapshot {
     typeof record.label === "string" &&
     typeof record.status === "string" &&
     typeof record.detail === "string" &&
-    typeof record.refreshMs === "number"
+    typeof record.refreshMs === "number" &&
+    Array.isArray(record.notices)
   )
 }
 
@@ -171,6 +173,7 @@ export default plugin.defineWindow((ctx) => {
   let snapshot: Snapshot | undefined
   let lastRefreshMs = DEFAULT_REFRESH_MS
   let stopped = false
+  const shownNotices = new Set<string>()
   let pollTimer: number | undefined
   let debounceTimer: number | undefined
   let tail: Promise<void> = Promise.resolve()
@@ -189,6 +192,7 @@ export default plugin.defineWindow((ctx) => {
       updatedAt: Date.now(),
       refreshMs: lastRefreshMs,
       configuredLimit: 0,
+      notices: [],
     }
   }
 
@@ -238,12 +242,17 @@ export default plugin.defineWindow((ctx) => {
   }
 
   /** Serialize RPC calls so a slow tick never overwrites a newer result. */
-  function request(method: "snapshot" | "forgetLearned", announce: boolean): Promise<Snapshot | undefined> {
+  function request(method: "snapshot" | "forgetLearned"): Promise<Snapshot | undefined> {
     const run = tail.then(async () => {
       if (stopped) return undefined
-      const snap = await call(method)
+      const result = await call(method)
+      // The server repeats notices for a few polls; keep only those new to this window.
+      const snap = { ...result, notices: result.notices.filter((notice) => !shownNotices.has(notice.id)) }
       snapshot = snap
-      if (announce && snap.notice) showNotice(snap.notice)
+      for (const notice of snap.notices) {
+        shownNotices.add(notice.id)
+        showNotice(notice)
+      }
       changed.Fire()
       return snap
     })
@@ -255,7 +264,7 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function poll(): void {
-    void request("snapshot", true).then((snap) => {
+    void request("snapshot").then((snap) => {
       if (snap) schedulePoll(snap.refreshMs)
     })
   }
@@ -274,34 +283,24 @@ export default plugin.defineWindow((ctx) => {
   }
 
   async function openDetails(): Promise<void> {
-    const snap = await request("snapshot", true)
+    const snap = await request("snapshot")
     if (!snap) return
     schedulePoll(snap.refreshMs)
     await Dialog.AlertAsync({ title: "OpenCode Free usage", body: detailText(snap) })
   }
 
   async function manualRefresh(): Promise<void> {
-    const snap = await request("snapshot", true)
+    const snap = await request("snapshot")
     if (!snap) return
     schedulePoll(snap.refreshMs)
-    if (!snap.notice) showResultToast(snap)
+    if (snap.notices.length === 0) showResultToast(snap)
   }
 
   async function forgetLearned(): Promise<void> {
-    const snap = await request("forgetLearned", true)
+    const snap = await request("forgetLearned")
     if (!snap) return
     schedulePoll(snap.refreshMs)
-    if (!snap.ok) {
-      showResultToast(snap)
-    } else if (!snap.notice) {
-      Toast.Show({
-        title: "OpenCode Free usage",
-        description: `Forgot the learned cap. Using the configured limit of ${snap.configuredLimit} requests/day.`,
-        variant: "default",
-        icon: "info",
-        duration: 5,
-      })
-    }
+    if (!snap.ok) showResultToast(snap)
   }
 
   ctx.AddSlot({

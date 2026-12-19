@@ -80,7 +80,7 @@ test("decideAnnouncement deduplicates warn/critical/limited toasts per day", () 
   const secondLimit = decideAnnouncement(firstLimit, limitedMeter)
   assert.equal(secondLimit.toast, undefined)
 
-  // Next day resets warnedLevel and notifiedLimitAt
+  // Next day resets warnedLevel; the notified limit is remembered by its timestamp
   const nextDayWarn = computeMeter({
     now: T0 + 24 * MS_HOUR,
     requests: reqs(160, T0 + 23 * MS_HOUR),
@@ -90,6 +90,26 @@ test("decideAnnouncement deduplicates warn/critical/limited toasts per day", () 
   const resetDecision = decideAnnouncement(firstLimit, nextDayWarn)
   assert.equal(resetDecision.changed, true)
   assert.equal(resetDecision.warnedLevel, 1)
-  assert.equal(resetDecision.notifiedLimitAt, 0)
+  assert.equal(resetDecision.notifiedLimitAt, limitAt)
   assert.equal(resetDecision.toast?.variant, "warning")
+})
+
+test("a limit carried over midnight neither re-toasts nor mutes the new day's warnings", () => {
+  const midnight = Date.UTC(2026, 11, 20, 0, 0, 0)
+  const limits = [{ time: midnight - MS_HOUR, retryAfterMs: 90 * MS_MINUTE }]
+  const before = decideAnnouncement(
+    DEFAULT_SAVED_STATE,
+    computeMeter({ now: midnight - MS_MINUTE, requests: [], limits, config }),
+  )
+  assert.equal(before.toast?.variant, "error")
+
+  const carried = decideAnnouncement(before, computeMeter({ now: midnight + MS_MINUTE, requests: [], limits, config }))
+  assert.equal(carried.toast, undefined)
+  assert.equal(carried.warnedLevel, 0)
+
+  const warn = decideAnnouncement(
+    carried,
+    computeMeter({ now: midnight + 5 * MS_HOUR, requests: reqs(160, midnight + 2 * MS_HOUR), limits, config }),
+  )
+  assert.equal(warn.toast?.variant, "warning")
 })

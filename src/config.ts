@@ -12,15 +12,36 @@ export function defaultConfigPath(options: Record<string, unknown>): string {
   return path.join(base, "usage-meter.json")
 }
 
-export async function readConfigFile(file: string): Promise<Record<string, unknown>> {
+export interface ConfigFile {
+  readonly values: Record<string, unknown>
+  /** Why an existing file was ignored; absent when it is valid or missing. */
+  readonly error?: string
+}
+
+export async function readConfigFile(file: string): Promise<ConfigFile> {
   try {
-    const text = await fs.readFile(file, "utf8")
-    const parsed: unknown = JSON.parse(text)
+    const parsed: unknown = JSON.parse(await fs.readFile(file, "utf8"))
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>
+      return { values: parsed as Record<string, unknown> }
     }
-  } catch {
-    // Missing or invalid config file: fall back to defaults/options.
+    return { values: {}, error: "The file must contain a JSON object." }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { values: {} }
+    return { values: {}, error: error instanceof Error ? error.message : String(error) }
   }
-  return {}
+}
+
+/** Line added to the details report when the config file is ignored. */
+export function configErrorDetail(file: string, error: string): string {
+  return `Config ignored: ${file}\n  ${error}`
+}
+
+/** Warning shown when the config file is ignored. */
+export function configErrorToast(error: string) {
+  return {
+    title: "Usage meter config ignored",
+    message: `usage-meter.json could not be used, so defaults apply. ${error}`,
+    variant: "warning" as const,
+    duration: 10_000,
+  }
 }
