@@ -11,12 +11,12 @@ cap from observed `429`s.
 
 - **Live meter** in the prompt footer and home footer status:
   `Free 82/87* · 94% · 1.2M tok` (colored neutral → yellow → red)
-- **Warnings** (toasts) at 80% and 95% of the daily cap, once per day per threshold
+- **Warnings** (toasts) at 80% and 95% of the daily cap, once per day per threshold (persisted across restarts)
 - **Limit reached banner** with a countdown: `Free limit hit · resets in 2h 15m`
 - **Auto-learn**: when a `FreeUsageLimitError` is seen in the DB, the request count at that moment is saved as the
-  learned cap (`*`) and the meter calibrates to it from the next refresh on
+  learned cap (`*`) and the meter calibrates to it from the next refresh on (short mid-day burst 429s are skipped)
 - **Commands** in the command palette:
-  - `Usage: show OpenCode Free usage` — detailed breakdown dialog
+  - `Usage: show OpenCode Free usage` — detailed breakdown dialog (tokens, per-model usage, learned date, pace/ETA)
   - `Usage: refresh OpenCode Free usage` — force a refresh + toast
   - `Usage: forget learned free limit` — clear the learned cap, use the configured limit instead
 
@@ -102,9 +102,10 @@ Other options: `dbPath` (override the OpenCode database path; defaults to
   (`*-free` suffix or cost `0`). Token counts come from the message's `tokens` field.
 - A `provider.free-limit` error records a limit event with its `retryAfterMs`. While the retry window is active the
   meter shows `Free limit hit · resets in …`.
-- Auto-learn counts the successful requests made before each observed 429; the highest count is stored as the learned
-  cap (`*` in the meter). `Usage: forget learned free limit` resets it; only 429s that happen *after* that point can
-  teach a new cap.
+- Auto-learn counts the successful requests made before each observed 429 (skipping short mid-day burst limits whose
+  retry ends well before the daily rollover); the highest count over the last 30 days is stored as the learned cap
+  (`*` in the meter) along with its date. `Usage: forget learned free limit` clears it persistently so only 429s that
+  happen *after* that point can teach a new cap.
 
 ## Limitations
 
@@ -121,7 +122,8 @@ npm run typecheck  # tsc --noEmit
 ```
 
 ```
-src/usage.ts   pure accounting: day window, thresholds, auto-learn, formatting
+src/usage.ts   pure accounting: day window, thresholds, auto-learn, model/pace details, formatting
+src/state.ts   pure TUI state helpers: refresh clamping, learned-cap selection, toast deduplication
 src/db.ts      read-only SQLite reader + row parsing
 src/tui.tsx    TUI plugin: slots, toasts, commands, refresh loop
 src/index.ts   no-op server part so the TUI part loads with the plugin
