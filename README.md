@@ -1,5 +1,10 @@
 # OpenCode Usage Meter
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![OpenCode](https://img.shields.io/badge/OpenCode-2.4.2%2B-111827)](https://opencode.ai)
+[![TypeScript](https://img.shields.io/badge/TypeScript-6.0-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Tests](https://img.shields.io/badge/tests-node%3Atest%20(33%20passing)-16A34A)](#development)
+
 An in-app usage meter for [OpenCode](https://opencode.ai) that tracks your usage of **OpenCode Free models**
 (`opencode/*-free`, `big-pickle`, …) and warns you *before* the free-tier limit is reached.
 
@@ -158,3 +163,7 @@ src/index.ts   server part: registers the RPC (no-op for TUI-only hosts)
 gui/           desktop GUI plugin: plugin.toml (contract 1.22) + window half (planned)
 test/          node:test suites
 ```
+
+## License
+
+Licensed under the [MIT License](./LICENSE) © 2026 [Debashish Pradhan](https://github.com/deba608).
