@@ -1,71 +1,55 @@
 <div align="center">
 
-<img src="docs/banner.svg" width="720" alt="OpenCode Usage Meter" />
+<img src="docs/banner.svg" width="960" alt="OpenCode Usage Meter: see your free-tier usage, and get warned before the limit" />
 
-**Never get blindsided by a `429 FreeUsageLimitError` again.**
+[![License: MIT](https://img.shields.io/badge/license-MIT-3f3f46)](./LICENSE)
+[![OpenCode 2.4.2+](https://img.shields.io/badge/OpenCode-2.4.2%2B-3f3f46)](https://opencode.ai)
+[![Tests: 41 passing](https://img.shields.io/badge/tests-41%20passing-16a34a)](#development)
+[![Runtime dependencies: 0](https://img.shields.io/badge/runtime%20dependencies-0-3f3f46)](./package.json)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![OpenCode](https://img.shields.io/badge/OpenCode-2.4.2%2B-111827.svg)](https://opencode.ai)
-[![TypeScript](https://img.shields.io/badge/TypeScript-6.0-3178C6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Tests](https://img.shields.io/badge/tests-41%20passing-16A34A.svg)](#development)
-[![Runtime deps](https://img.shields.io/badge/runtime%20deps-zero-8B5CF6.svg)](#development)
-
-[Install](#installation) · [Configure](#configuration) · [How it works](#how-it-works) · [Development](#development)
+[Installation](#installation) · [Configuration](#configuration) · [How it works](#how-it-works) · [Limitations](#limitations) · [Development](#development)
 
 </div>
 
----
+OpenCode's free tier stops with a `429 FreeUsageLimitError` and shows no usage beforehand. This plugin adds a live
+meter to the OpenCode terminal and desktop apps, warns you as you approach the daily limit, and learns where that
+limit is from your own history.
 
-An in-app usage meter for [OpenCode](https://opencode.ai) that tracks your usage of **OpenCode Free
-models** (`opencode/*-free`, `big-pickle`, …) and warns you *before* the free-tier limit is reached.
-
-OpenCode's free tier returns an opaque `429 FreeUsageLimitError` when you go over. This plugin reads your
-local OpenCode database, shows a live meter while you work, warns at configurable thresholds — and learns
-the real cap from your own observed `429`s.
+It counts **OpenCode Free models only**: provider `opencode`, with a `-free` model ID or zero cost (such as
+`big-pickle`). Paid models and other providers are not counted.
 
 ## The meter
 
-A one-line, always-on meter lives in your prompt footer (TUI) or as a full-width bottom strip
-(OpenCode Desktop), colored **neutral → yellow → red** as you approach the cap:
+<img src="docs/meter-states.svg" width="960" alt="The meter in its four states: normal, warning at 82%, critical at 96%, and limit hit with a countdown" />
 
-```text
-┌ OpenCode ───────────────────────────────────────────────┐
-│ ❱ fix the flaky login test                              │
-│ ⋯                                                       │
-├─────────────────────────────────────────────────────────┤
-│ Free 82/87* · 94% · 1.2M tok                ← the meter │
-└─────────────────────────────────────────────────────────┘
-```
-
-| Meter state | What you see |
-| --- | --- |
-| Normal | `Free 12/87* · 14% · 210K tok` |
-| Warning threshold | `Free 70/87* · 80% · 1.0M tok` (yellow) + a toast, once per day |
-| Critical threshold | `Free 82/87* · 94% · 1.2M tok` (red) + a toast, once per day |
-| Limit hit | `Free limit hit · resets in 2h 15m` |
-
-The `*` marks a **learned cap** — see [How it works](#how-it-works).
+The label reads *requests used / daily cap · percent · tokens today*. A `*` means the cap was
+[learned](#how-it-works) rather than configured. The illustration shows the desktop strip; the terminal shows the
+same label, in the same colors, in the home and prompt footers.
 
 ## Features
 
-| | |
+- **Live count.** Refreshes every 30 seconds and right after each step finishes.
+- **Early warnings.** Notifies you at 80% and 95% of the daily cap, once per day each. Both are configurable.
+- **Limit countdown.** Shows how long until you can try again, even when that runs past the daily reset.
+- **Learned cap.** Estimates your real daily cap from your three most recent limit days.
+- **Local and read-only.** Reads the OpenCode database on your machine and never writes to it.
+
+### Commands
+
+Open the command palette and type `Usage`:
+
+| Command | What it does |
 | --- | --- |
-| 📊 **Live meter** | Requests used today / cap, percentage, and token total — refreshed every 30 s (configurable) and right after each step finishes. |
-| 🔔 **Threshold warnings** | Toasts at 80 % and 95 % of the daily cap (configurable), deduplicated per day and persisted across restarts. |
-| ⏳ **Limit countdown** | When a `429` is active: `Free limit hit · resets in 2h 15m`. |
-| 🧠 **Auto-learned cap** | Learns the real cap from your observed `429`s (median of your last three limit days, burst 429s skipped) and calibrates the meter from the next refresh on. |
-| 🧩 **Command palette** | `Usage: show OpenCode Free usage` — detailed breakdown (tokens, per-model usage, learned date, pace/ETA) · `Usage: refresh OpenCode Free usage` — force a refresh · `Usage: forget learned free limit` — fall back to the configured cap. |
-| 🔒 **Local & read-only** | Reads your local OpenCode database read-only. Never writes, never changes OpenCode config, models, or usage. Zero runtime dependencies. |
+| `Usage: show OpenCode Free usage` | Opens a breakdown: tokens, usage per model, cap, pace and reset times |
+| `Usage: refresh OpenCode Free usage` | Updates the count now |
+| `Usage: forget learned free limit` | Clears the learned cap and returns to the configured one |
 
-## Host support
+## Requirements
 
-| Host | Status | Requirements |
+| App | Version | Status |
 | --- | --- | --- |
-| **OpenCode CLI / TUI** | ✅ Available and verified | OpenCode **2.4.2+** (`@opencode/plugin/tui`) |
-| **OpenCode Desktop** | 🚧 In progress (GUI plugin + server RPC) | Desktop with bundled CLI **2.6.4+**, GUI plugin contract **1.22** |
-
-One package serves both hosts: a `@opencode/plugin/tui` plugin for the terminal, plus a GUI plugin
-(`gui/plugin.toml`) and server RPC part for OpenCode Desktop.
+| OpenCode terminal (TUI) | **2.4.2** or newer | Supported |
+| OpenCode Desktop | Bundled CLI **2.6.4** or newer, GUI plugin contract **1.22** | Experimental, as is OpenCode's GUI plugin API |
 
 ## Installation
 
@@ -86,6 +70,7 @@ New-Item -ItemType Junction -Path "$env:USERPROFILE\.config\opencode\plugins\usa
 ln -s /path/to/opencode-usage-meter ~/.config/opencode/plugins/usage-meter
 ```
 
+> [!TIP]
 > OpenCode reloads changed plugins/config automatically — if the meter does not appear, run
 > `opencode service restart` or `/reload` in the TUI.
 
@@ -114,7 +99,8 @@ package targets contract `1.22` (bundled CLI **2.6.4+**).
 ## Configuration
 
 Create `~/.config/opencode/usage-meter.json` (or set `configPath` in plugin options). It is re-read on
-every refresh, so edits apply within ~30 seconds without restarting OpenCode:
+every refresh, so edits apply within ~30 seconds without restarting OpenCode. If the file is not valid JSON,
+the meter shows a warning and uses the defaults:
 
 ```json
 {
@@ -156,13 +142,15 @@ Other options: `dbPath` (override the OpenCode database path; defaults to
 <summary><b>Usage accounting</b></summary>
 
 - Usage is read from `~/.local/share/opencode/opencode.db` **read-only** (`bun:sqlite` inside OpenCode,
-  `node:sqlite` in tests) for `session_message` rows since the start of the current usage day. The terminal
+  `node:sqlite` in tests) for recent `session_message` rows; only those since the start of the current
+  usage day are counted. The terminal
   TUI part queries the DB directly; in OpenCode Desktop the GUI window part calls the server RPC part in
   this package, which does the same read.
 - A request counts if it is a successful assistant step on provider `opencode` whose model is free
   (`*-free` suffix or cost `0`). Token counts come from the message's `tokens` field.
 - A `provider.free-limit` error records a limit event with its `retryAfterMs`. While the retry window is
-  active the meter shows `Free limit hit · resets in …`.
+  active the meter shows `Free limit hit · resets in …`, also past the daily rollover when the retry time runs
+  longer. A later successful free request clears it.
 
 </details>
 
@@ -188,8 +176,9 @@ teach a new cap.
 ## Development
 
 ```sh
-npm test           # unit + fixture-DB tests (Node >= 22.5, built-in test runner, no extra deps)
-npm run typecheck  # tsc --noEmit
+npm install
+npm test           # unit and fixture-database tests (Node.js built-in runner)
+npm run typecheck  # plugin and desktop GUI
 ```
 
 | Path | Purpose |
@@ -197,6 +186,8 @@ npm run typecheck  # tsc --noEmit
 | `src/usage.ts` | Pure accounting: day window, thresholds, auto-learn, model/pace details, formatting |
 | `src/state.ts` | Pure state helpers: refresh clamping, learned-cap selection, toast deduplication |
 | `src/learn.ts` | Learned-cap history scan shared by both hosts |
+| `src/service.ts` | Server-side meter behind the desktop RPC: snapshots, notices, saved state |
+| `src/config.ts` | Config file location, reading and error reporting |
 | `src/db.ts` | Read-only SQLite reader + row parsing |
 | `src/tui.tsx` | TUI plugin: slots, toasts, commands, refresh loop |
 | `src/rpc.ts` | Server RPC definition (for OpenCode Desktop) |
