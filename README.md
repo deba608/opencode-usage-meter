@@ -1,18 +1,31 @@
 # OpenCode Usage Meter
 
-An in-app TUI plugin for [OpenCode](https://opencode.ai) that tracks your usage of **OpenCode Free models**
+An in-app usage meter for [OpenCode](https://opencode.ai) that tracks your usage of **OpenCode Free models**
 (`opencode/*-free`, `big-pickle`, …) and warns you *before* the free-tier limit is reached.
 
 OpenCode's free tier returns an opaque `429 FreeUsageLimitError` when you go over. This plugin reads your local
-OpenCode database, shows a live meter in the footer, and warns at configurable thresholds — plus it learns the real
+OpenCode database, shows a live meter while you work, and warns at configurable thresholds — plus it learns the real
 cap from observed `429`s.
+
+It ships as one package with two hosts:
+
+- **OpenCode terminal (TUI)** — a `@opencode/plugin/tui` plugin (available and verified).
+- **OpenCode Desktop** — a GUI plugin (`gui/plugin.toml`, contract `1.22`) plus a server RPC part in the same package
+  (in progress).
+
+## Status
+
+| Host | Status | Requirements |
+| --- | --- | --- |
+| OpenCode CLI / TUI | Available and verified | OpenCode **2.4.2+** (`@opencode/plugin/tui`) |
+| OpenCode Desktop | In progress (GUI plugin + server RPC) | Desktop with bundled CLI **2.6.4+**, GUI plugin contract **1.22** |
 
 ## What you get
 
-- **Live meter** in the prompt footer and home footer status:
+- **Live meter** in the terminal prompt footer / home footer, and in a full-width bottom strip in OpenCode Desktop:
   `Free 82/87* · 94% · 1.2M tok` (colored neutral → yellow → red)
 - **Warnings** (toasts) at 80% and 95% of the daily cap, once per day per threshold (persisted across restarts)
-- **Limit reached banner** with a countdown: `Free limit hit · resets in 2h 15m`
+- **Limit reached** notice with a countdown: `Free limit hit · resets in 2h 15m`
 - **Auto-learn**: when a `FreeUsageLimitError` is seen in the DB, the request count at that moment is saved as the
   learned cap (`*`) and the meter calibrates to it from the next refresh on (short mid-day burst 429s are skipped)
 - **Commands** in the command palette:
@@ -22,8 +35,8 @@ cap from observed `429`s.
 
 ## Install
 
-OpenCode discovers plugins in `~/.config/opencode/plugins/`. On Windows this is
-`C:\Users\<you>\.config\opencode\plugins\`.
+OpenCode discovers local plugins in `~/.config/opencode/plugins/`. On Windows this is
+`C:\Users\<you>\.config\opencode\plugins\`. The same folder serves both the terminal and desktop apps.
 
 Copy this folder (or link it) into the plugins directory:
 
@@ -38,10 +51,22 @@ New-Item -ItemType Junction -Path "$env:USERPROFILE\.config\opencode\plugins\usa
 ln -s /path/to/opencode-usage-meter ~/.config/opencode/plugins/usage-meter
 ```
 
+### Terminal (TUI)
+
+Requires OpenCode **2.4.2 or newer** (TUI plugin API). It was built and tested against `2.4.2`.
+
 OpenCode reloads changed plugins/config automatically — if the meter does not appear, run
 `opencode service restart` or `/reload` in the TUI.
 
-Requires OpenCode **v2.4.2 or newer** (TUI plugin API). It was built and tested against `2.4.2`.
+### Desktop app
+
+OpenCode Desktop picks up GUI plugins from the same `~/.config/opencode/plugins` folder, plus its
+`<data>/plugins` directory and the shared `rune-opencode/plugins` folder. The GUI plugin API is experimental and
+this package targets contract `1.22` (bundled CLI **2.6.4+**).
+
+- On first run the desktop app asks you to enable the plugin and lists the `server-rpc` capability it requests.
+- Approval is tied to the SHA-256 hash of the plugin files, so the app asks again when the plugin changes.
+- Restart the app if the bottom strip does not appear after enabling the plugin.
 
 ### Alternatives
 
@@ -78,7 +103,7 @@ so edits apply within ~30 seconds without restarting OpenCode:
 | `resetHourUTC` | `0` | Hour (0–23, UTC) at which the usage day rolls over. OpenCode Free resets around 00:00 UTC. |
 | `refreshMs` | `30000` | Poll interval in milliseconds (clamped to 5 s – 1 h). The meter also refreshes right after a step finishes. |
 
-The same keys can be passed as plugin options:
+In the terminal, the same keys can also be passed as plugin options:
 
 ```jsonc
 {
@@ -96,8 +121,10 @@ Other options: `dbPath` (override the OpenCode database path; defaults to
 
 ## How it works
 
-- The TUI part queries `~/.local/share/opencode/opencode.db` **read-only** (`bun:sqlite` inside OpenCode,
-  `node:sqlite` in tests) for `session_message` rows since the start of the current usage day.
+- Usage is read from `~/.local/share/opencode/opencode.db` **read-only** (`bun:sqlite` inside OpenCode,
+  `node:sqlite` in tests) for `session_message` rows since the start of the current usage day. The terminal TUI part
+  queries the DB directly; in OpenCode Desktop the GUI window part calls the server RPC part in this package, which
+  does the same read.
 - A request counts if it is a successful assistant step on provider `opencode` whose model is free
   (`*-free` suffix or cost `0`). Token counts come from the message's `tokens` field.
 - A `provider.free-limit` error records a limit event with its `retryAfterMs`. While the retry window is active the
@@ -123,9 +150,11 @@ npm run typecheck  # tsc --noEmit
 
 ```
 src/usage.ts   pure accounting: day window, thresholds, auto-learn, model/pace details, formatting
-src/state.ts   pure TUI state helpers: refresh clamping, learned-cap selection, toast deduplication
+src/state.ts   pure state helpers: refresh clamping, learned-cap selection, toast deduplication
 src/db.ts      read-only SQLite reader + row parsing
 src/tui.tsx    TUI plugin: slots, toasts, commands, refresh loop
-src/index.ts   no-op server part so the TUI part loads with the plugin
+src/rpc.ts     server RPC definition (planned, for OpenCode Desktop)
+src/index.ts   server part: registers the RPC (no-op for TUI-only hosts)
+gui/           desktop GUI plugin: plugin.toml (contract 1.22) + window half (planned)
 test/          node:test suites
 ```
