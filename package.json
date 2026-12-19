@@ -2,7 +2,7 @@
   "name": "opencode-usage-meter",
   "version": "0.1.0",
   "private": true,
-  "description": "In-app usage meter for OpenCode Free models with auto-learned caps, pre-limit warnings, and TUI/Desktop support",
+  "description": "Live usage meter for OpenCode Free models. Warns you before the daily limit, shows a reset countdown, and learns your real cap. For the OpenCode terminal and desktop apps.",
   "license": "MIT",
   "author": "Debashish Pradhan (https://github.com/deba608)",
   "homepage": "https://github.com/deba608/opencode-usage-meter#readme",
@@ -20,6 +20,8 @@
     "tui",
     "desktop",
     "rate-limit",
+    "free-tier",
+    "usage-tracking",
     "sqlite",
     "typescript"
   ],

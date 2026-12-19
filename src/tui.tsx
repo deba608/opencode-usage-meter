@@ -81,7 +81,6 @@ export default Plugin.define({
     let timer: ReturnType<typeof setInterval> | undefined
     let activeRefresh: Promise<void> | undefined
     let refreshQueued = false
-    let lastMeter: Meter | undefined
     let configError: string | undefined
 
     const [saved, updateSaved] = context.storage.store<SavedState>("usage-meter.saved", {
@@ -159,7 +158,6 @@ export default Plugin.define({
           config,
           learnedCap: learned.cap ?? null,
         })
-        lastMeter = meter
 
         updateState((draft) => {
           draft.label = meterLabel(meter)
@@ -175,7 +173,6 @@ export default Plugin.define({
         })
         announce(meter)
       } catch (error) {
-        lastMeter = undefined
         updateState((draft) => {
           draft.label = "Free usage: unavailable"
           draft.status = "error"
@@ -234,7 +231,10 @@ export default Plugin.define({
     })
     const unregisterPrompt = context.ui.slot({
       append: "prompt.footer.status",
-      render: () => <text fg={colorFor(state.status)}>{state.label}</text>,
+      // The home screen already shows the meter in its own footer.
+      render: (input) => (
+        <>{input.sessionID ? <text fg={colorFor(state.status)}>{state.label}</text> : null}</>
+      ),
     })
 
     // --- commands ----------------------------------------------------------
@@ -249,17 +249,7 @@ export default Plugin.define({
           palette: true,
           run: async () => {
             await refresh(true)
-            let message = state.detail
-            if (lastMeter) {
-              const extra: string[] = []
-              if (lastMeter.source === "learned") {
-                extra.push(
-                  "The * cap was learned from a previous 429; the configured limit still applies as a fallback after resetting it.",
-                )
-              }
-              if (extra.length > 0) message = `${message}\n\n${extra.join(" ")}`
-            }
-            await context.ui.dialog.alert({ title: "OpenCode Free usage", message })
+            await context.ui.dialog.alert({ title: "OpenCode Free usage", message: state.detail })
           },
         },
         {
