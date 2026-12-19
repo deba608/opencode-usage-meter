@@ -219,6 +219,28 @@ test("same-timestamp 429 events prefer the one with retryAfterMs", () => {
   assert.equal(m.resetsInMs, 35 * MS_MINUTE)
 })
 
+test("computeMeter tracks per-model breakdown sorted by requests then tokens", () => {
+  const requests: UsageRequest[] = [
+    { time: T0 - 30_000, modelID: "big-pickle", tokens: tokens(500) },
+    { time: T0 - 20_000, modelID: "deepseek-v4.1-flash-free", tokens: tokens(1_000) },
+    { time: T0 - 10_000, modelID: "deepseek-v4.1-flash-free", tokens: tokens(2_500) },
+    { time: T0 - 5_000, modelID: "alpha-free", tokens: tokens(1_500) },
+    // previous day must be excluded from byModel
+    { time: T0 - 24 * MS_HOUR, modelID: "old-free", tokens: tokens(9_000) },
+  ]
+  const m = computeMeter({ now: T0, requests, limits: [], config })
+  assert.deepEqual(m.byModel, [
+    { modelID: "deepseek-v4.1-flash-free", requests: 2, totalTokens: 3_500 },
+    { modelID: "alpha-free", requests: 1, totalTokens: 1_500 },
+    { modelID: "big-pickle", requests: 1, totalTokens: 500 },
+  ])
+  const details = meterDetails(m, config)
+  assert.match(details, /By model:/)
+  assert.match(details, /deepseek-v4\.1-flash-free: 2 req · 3\.5k tok/)
+  assert.match(details, /alpha-free: 1 req · 1\.5k tok/)
+  assert.match(details, /big-pickle: 1 req · 500 tok/)
+})
+
 test("meterDetails explains the state", () => {
   const m = computeMeter({ now: T0, requests: requestsAt(T0 - 500_000, 82), limits: [], config, learnedCap: 87 })
   const text = meterDetails(m, config)

@@ -128,6 +128,12 @@ export interface MeterInput {
   readonly learnedCap?: number | null
 }
 
+export interface ModelUsage {
+  readonly modelID: string
+  readonly requests: number
+  readonly totalTokens: number
+}
+
 export interface Meter {
   readonly now: number
   readonly dayStart: number
@@ -135,6 +141,7 @@ export interface Meter {
   readonly requests: number
   readonly tokens: TokenCounts
   readonly totalTokens: number
+  readonly byModel: readonly ModelUsage[]
   readonly limit: number
   readonly source: "configured" | "learned"
   readonly percent: number
@@ -152,12 +159,20 @@ export function computeMeter(input: MeterInput): Meter {
   let requests = 0
   let tokens: TokenCounts = ZERO_TOKENS
   let lastSuccessAt = -Infinity
+  const modelTotals = new Map<string, { requests: number; totalTokens: number }>()
   for (const r of input.requests) {
     if (r.time < start || r.time > now) continue
     requests++
     tokens = addTokens(tokens, r.tokens)
     if (r.time > lastSuccessAt) lastSuccessAt = r.time
+    const prev = modelTotals.get(r.modelID) ?? { requests: 0, totalTokens: 0 }
+    prev.requests++
+    prev.totalTokens += totalTokens(r.tokens)
+    modelTotals.set(r.modelID, prev)
   }
+  const byModel: ModelUsage[] = [...modelTotals.entries()]
+    .map(([modelID, stats]) => ({ modelID, requests: stats.requests, totalTokens: stats.totalTokens }))
+    .sort((a, b) => b.requests - a.requests || b.totalTokens - a.totalTokens || a.modelID.localeCompare(b.modelID))
 
   const dayLimits = input.limits
     .filter((l) => l.time >= start && l.time <= now)
@@ -204,6 +219,7 @@ export function computeMeter(input: MeterInput): Meter {
     requests,
     tokens,
     totalTokens: totalTokens(tokens),
+    byModel,
     limit,
     source,
     percent,
@@ -296,6 +312,12 @@ export function meterDetails(meter: Meter, config: MeterConfig): string {
   lines.push(
     `  input ${formatTokens(t.input)} · output ${formatTokens(t.output)} · reasoning ${formatTokens(t.reasoning)} · cache read ${formatTokens(t.cacheRead)} · cache write ${formatTokens(t.cacheWrite)}`,
   )
+  if (meter.byModel.length > 0) {
+    lines.push("By model:")
+    for (const m of meter.byModel) {
+      lines.push(`  ${m.modelID}: ${m.requests} req · ${formatTokens(m.totalTokens)} tok`)
+    }
+  }
   lines.push(`Warnings at ${config.warnPercent}% and ${config.criticalPercent}%`)
   if (meter.status === "limited") {
     lines.push(
