@@ -37,7 +37,7 @@ opencode-usage-meter/
 ├─ package.json            # name, exports (./tui), scripts (test)
 ├─ src/
 │  ├─ usage.ts             # pure logic: day window, free-model filter, aggregation, thresholds, learned cap
-│  ├─ store.ts             # read opencode.db (node:sqlite, read-only) + config/state persistence
+│  ├─ db.ts                # read opencode.db (bun:sqlite, node:sqlite fallback, read-only) + row parsing
 │  └─ tui.tsx              # Plugin.define: slot meter, toasts, palette commands, refresh loop
 ├─ test/
 │  ├─ usage.test.ts        # unit tests for thresholds, aggregation, auto-learn
@@ -64,7 +64,7 @@ opencode-usage-meter/
 6. When a 429 is observed, `store.learnedCap = max(requestsAt429, 1)` persisted in plugin
    storage; `Usage: forget learned limit` command clears it.
 
-### Config (stored in plugin storage; overridable in plugin options)
+### Config (`~/.config/opencode/usage-meter.json`, re-read on every refresh; overridable in plugin options)
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -78,10 +78,10 @@ opencode-usage-meter/
 
 - [x] Research OpenCode plugin API, DB schema, free-limit behaviour
 - [x] Create repo + this plan
-- [ ] `usage.ts` pure aggregation/threshold/auto-learn logic
-- [ ] `usage.test.ts` unit tests (TDD)
-- [ ] `store.ts` DB reader + persistence (read-only SQLite)
-- [ ] `db.test.ts` fixture DB tests
-- [ ] `tui.tsx` plugin: slot meter, toasts, commands, refresh loop
-- [ ] Install into `~/.config/opencode/plugins/usage-meter` and smoke-test in OpenCode
-- [ ] README (install, config, commands)
+- [x] `usage.ts` pure aggregation/threshold/auto-learn logic
+- [x] `usage.test.ts` unit tests (TDD)
+- [x] `store.ts` DB reader + persistence (read-only SQLite)
+- [x] `db.test.ts` fixture DB tests
+- [x] `tui.tsx` plugin: slot meter, toasts, commands, refresh loop
+- [x] Install into `~/.config/opencode/plugins/usage-meter` and smoke-test in OpenCode
+- [x] README (install, config, commands)
