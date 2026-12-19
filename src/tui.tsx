@@ -6,6 +6,7 @@ import { loadUsage, resolveDbPath } from "./db.ts"
 import {
   computeMeter,
   dayStart,
+  DEFAULT_CONFIG,
   formatDuration,
   meterDetails,
   meterLabel,
@@ -23,6 +24,8 @@ interface SavedState {
   learnedCap: number
   /** Timestamp of the limit event the cap was learned from. */
   learnedFrom: number
+  /** Limit events at or before this timestamp are ignored for learning (set by "forget"). */
+  learnAfter: number
 }
 
 interface MeterState {
@@ -52,6 +55,7 @@ const MEMORY_STATE: MeterState = {
 const SAVED_STATE: SavedState = {
   learnedCap: 0,
   learnedFrom: 0,
+  learnAfter: 0,
 }
 
 /** Events after which usage may have changed (a step finished or failed). */
@@ -109,14 +113,13 @@ export default Plugin.define({
         ? options.dbPath
         : resolveDbPath()
     const configPath = defaultConfigPath(options)
-    const refreshMs = clampMs(options.refreshMs, 30_000)
-    const baseConfig = normalizeConfig({ ...(await readConfigFile(configPath)), ...options })
 
-    let config: MeterConfig = baseConfig
-    let refreshInFlight = false
+    let config: MeterConfig = DEFAULT_CONFIG
+    let refreshMs = clampMs(options.refreshMs, 30_000)
+    let timer: ReturnType<typeof setInterval> | undefined
+    let activeRefresh: Promise<void> | undefined
+    let refreshQueued = false
     let historyScanned = false
-    /** Limit events at or before this timestamp are ignored for learning (set by "forget"). */
-    let learnAfter = 0
     let lastMeter: Meter | undefined
 
     const [saved, updateSaved] = context.storage.store<SavedState>("usage-meter.saved", {
@@ -175,8 +178,18 @@ export default Plugin.define({
       }
     }
 
+    function scheduleTimer(ms: number) {
+      if (timer && ms === refreshMs) return
+      refreshMs = ms
+      if (timer) clearInterval(timer)
+      timer = setInterval(() => {
+        void refresh()
+      }, refreshMs)
+    }
+
     // --- learning ----------------------------------------------------------
     function learn(candidates: Array<{ cap: number; at: number } | undefined>) {
+      const learnAfter = saved.learnAfter > 0 ? saved.learnAfter : 0
       let best = saved.learnedCap > 0 ? saved.learnedCap : 0
       let bestAt = saved.learnedFrom
       for (const candidate of candidates) {
@@ -197,12 +210,12 @@ export default Plugin.define({
     }
 
     // --- refresh loop ------------------------------------------------------
-    async function refresh(): Promise<void> {
-      if (refreshInFlight) return
-      refreshInFlight = true
+    async function runRefresh(): Promise<void> {
       try {
         // Re-read the config file so edits apply without restarting OpenCode.
-        config = normalizeConfig({ ...(await readConfigFile(configPath)), ...options })
+        const rawConfig = { ...(await readConfigFile(configPath)), ...options }
+        config = normalizeConfig(rawConfig)
+        scheduleTimer(clampMs(rawConfig.refreshMs, 30_000))
         const now = Date.now()
         const start = dayStart(now, config.resetHourUTC)
         const today = await loadUsage(dbPath, { sinceMs: start })
@@ -245,6 +258,7 @@ export default Plugin.define({
         })
         announce(meter)
       } catch (error) {
+        lastMeter = undefined
         updateState((draft) => {
           draft.label = "Free usage: unavailable"
           draft.status = "error"
@@ -253,17 +267,30 @@ export default Plugin.define({
             `Path: ${dbPath}`,
             error instanceof Error ? error.message : String(error),
           ].join("\n")
+          draft.updatedAt = Date.now()
         })
-      } finally {
-        refreshInFlight = false
       }
     }
 
-    await refresh()
+    function refresh(forceFollowUp = false): Promise<void> {
+      if (activeRefresh) {
+        if (forceFollowUp) refreshQueued = true
+        return activeRefresh.then(() => {
+          if (refreshQueued) {
+            refreshQueued = false
+            return refresh()
+          }
+        })
+      }
+      const p = runRefresh().finally(() => {
+        activeRefresh = undefined
+      })
+      activeRefresh = p
+      return p
+    }
 
-    const timer = setInterval(() => {
-      void refresh()
-    }, refreshMs)
+    await refresh()
+    if (!timer) scheduleTimer(refreshMs)
     let pending: ReturnType<typeof setTimeout> | undefined
     const unlisten = context.data.listen((event) => {
       const type = event?.details?.type
@@ -304,7 +331,7 @@ export default Plugin.define({
           group: "Usage meter",
           palette: true,
           run: async () => {
-            await refresh()
+            await refresh(true)
             let message = state.detail
             if (lastMeter) {
               const extra: string[] = []
@@ -324,7 +351,7 @@ export default Plugin.define({
           group: "Usage meter",
           palette: true,
           run: async () => {
-            await refresh()
+            await refresh(true)
             context.ui.toast.show({
               title: "OpenCode Free usage",
               message: state.detail.split("\n")[0] || state.label,
@@ -339,12 +366,13 @@ export default Plugin.define({
           group: "Usage meter",
           palette: true,
           run: async () => {
-            learnAfter = Date.now()
+            const forgetAt = Date.now()
             await updateSaved((draft) => {
               draft.learnedCap = 0
               draft.learnedFrom = 0
+              draft.learnAfter = forgetAt
             })
-            await refresh()
+            await refresh(true)
             context.ui.toast.show({
               title: "OpenCode Free usage",
               message: `Forgot the learned cap. Using the configured limit of ${config.dailyLimit} requests/day.`,
@@ -357,7 +385,7 @@ export default Plugin.define({
     }))
 
     return () => {
-      clearInterval(timer)
+      if (timer) clearInterval(timer)
       if (pending) clearTimeout(pending)
       unlisten()
       unregisterHome()

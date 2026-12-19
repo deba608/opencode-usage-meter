@@ -206,6 +206,19 @@ test("formatDuration renders human readable countdowns", () => {
   assert.equal(formatDuration(-100), "0s")
 })
 
+test("same-timestamp 429 events prefer the one with retryAfterMs", () => {
+  const retryAfterMs = 45 * MS_MINUTE
+  const at = T0 - 10 * MS_MINUTE
+  const limits: FreeLimitEvent[] = [
+    { time: at, retryAfterMs },
+    { time: at, retryAfterMs: undefined },
+  ]
+  const m = computeMeter({ now: T0, requests: [], limits, config })
+  assert.equal(m.status, "limited")
+  assert.equal(m.limitedUntil, at + retryAfterMs)
+  assert.equal(m.resetsInMs, 35 * MS_MINUTE)
+})
+
 test("meterDetails explains the state", () => {
   const m = computeMeter({ now: T0, requests: requestsAt(T0 - 500_000, 82), limits: [], config, learnedCap: 87 })
   const text = meterDetails(m, config)

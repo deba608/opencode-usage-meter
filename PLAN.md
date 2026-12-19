@@ -42,8 +42,6 @@ opencode-usage-meter/
 ├─ test/
 │  ├─ usage.test.ts        # unit tests for thresholds, aggregation, auto-learn
 │  └─ db.test.ts           # fixture SQLite DB → aggregation from DB
-└─ scripts/
-   └─ install.ps1          # link plugin into ~/.config/opencode/plugins/usage-meter
 ```
 
 ### Data flow
@@ -80,7 +78,7 @@ opencode-usage-meter/
 - [x] Create repo + this plan
 - [x] `usage.ts` pure aggregation/threshold/auto-learn logic
 - [x] `usage.test.ts` unit tests (TDD)
-- [x] `store.ts` DB reader + persistence (read-only SQLite)
+- [x] `db.ts` DB reader (read-only SQLite)
 - [x] `db.test.ts` fixture DB tests
 - [x] `tui.tsx` plugin: slot meter, toasts, commands, refresh loop
 - [x] Install into `~/.config/opencode/plugins/usage-meter` and smoke-test in OpenCode

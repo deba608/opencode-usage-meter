@@ -161,7 +161,12 @@ export function computeMeter(input: MeterInput): Meter {
 
   const dayLimits = input.limits
     .filter((l) => l.time >= start && l.time <= now)
-    .sort((a, b) => a.time - b.time)
+    .sort((a, b) => {
+      if (a.time !== b.time) return a.time - b.time
+      const aHas = a.retryAfterMs !== undefined ? 1 : 0
+      const bHas = b.retryAfterMs !== undefined ? 1 : 0
+      return aHas - bHas
+    })
   const lastLimit = dayLimits.length > 0 ? dayLimits[dayLimits.length - 1] : undefined
 
   let active = false
@@ -242,7 +247,6 @@ export function observeCap(
 
 function trimNumber(x: number): string {
   if (x >= 100) return String(Math.round(x))
-  if (x >= 10) return x.toFixed(1).replace(/\.0$/, "")
   return x.toFixed(1).replace(/\.0$/, "")
 }
 

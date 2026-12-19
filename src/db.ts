@@ -51,7 +51,10 @@ export function parseUsageRow(timeCreated: number, raw: string): ParsedRow | und
   const err = data.error
   if (err && typeof err === "object" && err.type === "provider.free-limit") {
     const time = typeof data.time?.created === "number" ? data.time.created : timeCreated
-    const retry = typeof err.retryAfterMs === "number" && err.retryAfterMs > 0 ? err.retryAfterMs : undefined
+    const retry =
+      typeof err.retryAfterMs === "number" && Number.isFinite(err.retryAfterMs) && err.retryAfterMs > 0
+        ? err.retryAfterMs
+        : undefined
     return { limit: { time, retryAfterMs: retry } }
   }
 
@@ -122,7 +125,7 @@ export async function loadUsage(dbPath: string, options: { sinceMs?: number } = 
   const db = await openSqlite(dbPath)
   try {
     const rows = db.all(
-      "SELECT time_created, data FROM session_message WHERE time_created >= ? ORDER BY time_created",
+      "SELECT time_created, data FROM session_message WHERE type = 'assistant' AND time_created >= ? ORDER BY time_created",
       [options.sinceMs ?? 0],
     ) as Array<{ time_created: number; data: string }>
     const requests: UsageRequest[] = []

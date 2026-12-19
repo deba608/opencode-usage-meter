@@ -142,6 +142,13 @@ test("parseUsageRow extracts free-limit errors with and without retry hint", () 
   assert.deepEqual(parseUsageRow(T, limitNoRetry), {
     limit: { time: T + 200_000, retryAfterMs: undefined },
   })
+  const infRetry = JSON.stringify({
+    time: { created: T + 205_000 },
+    error: { type: "provider.free-limit", status: 429, retryAfterMs: 1e309 },
+  })
+  assert.deepEqual(parseUsageRow(T, infRetry), {
+    limit: { time: T + 205_000, retryAfterMs: undefined },
+  })
 })
 
 test("loadUsage reads fixture DB from a since timestamp", async () => {
@@ -160,6 +167,14 @@ test("loadUsage reads fixture DB from a since timestamp", async () => {
 test("loadUsage with no sinceMs includes old rows", async () => {
   const data = await loadUsage(dbPath)
   assert.equal(data.requests.length, 3)
+})
+
+test("loadUsage ignores non-assistant rows", async () => {
+  const localDb = new DatabaseSync(dbPath)
+  localDb.prepare("INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, 'ses_test', 'user', 2, ?, ?, ?)").run("m_user_free", T + 10_000, T + 10_000, okFree)
+  localDb.close()
+  const data = await loadUsage(dbPath, { sinceMs: T })
+  assert.equal(data.requests.length, 2)
 })
 
 test("loadUsage throws for a missing database", async () => {
