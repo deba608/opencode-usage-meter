@@ -1,4 +1,4 @@
-import { formatDuration, type Meter } from "./usage.ts"
+import { formatDuration, resetClock, type Meter } from "./usage.ts"
 
 export interface SavedState {
   /** Daily cap learned from recent 429s; 0 means none learned yet. */
@@ -85,13 +85,15 @@ export function decideAnnouncement(
     const at = meter.lastLimitAt ?? 0
     if (at > 0 && at !== notifiedLimitAt) {
       notifiedLimitAt = at
-      const reset =
-        meter.resetsInMs !== undefined
-          ? `Resets in ${formatDuration(meter.resetsInMs)}. Switch to another provider or model, or wait.`
+      const verb = (meter.limitedUntil ?? meter.nextReset) < meter.nextReset ? "Retry" : "Resets"
+      const reset = meter.retryPassed
+        ? `It may last until ${resetClock(meter)}. Switch to another provider, or wait.`
+        : meter.resetsInMs !== undefined
+          ? `${verb} in ${formatDuration(meter.resetsInMs)}. Switch to another provider or model, or wait.`
           : "Switch to another provider or model, or wait for the daily reset."
       toast = {
         title: "OpenCode Free limit reached",
-        message: reset,
+        message: meter.lastLimitModelID ? `${meter.lastLimitModelID} was blocked. ${reset}` : reset,
         variant: "error",
         duration: 12_000,
       }
@@ -100,7 +102,17 @@ export function decideAnnouncement(
     if (at >= meter.dayStart) warnedLevel = 2
   } else {
     const left = Math.max(0, meter.limit - meter.requests)
-    if (meter.status === "critical" && warnedLevel < 2) {
+    if (meter.pastCap) {
+      if (warnedLevel < 2) {
+        warnedLevel = 2
+        toast = {
+          title: "OpenCode Free usage",
+          message: `${meter.requests} requests today, past the usual ~${meter.limit}. Requests still work, but the free limit can hit at any time.`,
+          variant: "warning",
+          duration: 10_000,
+        }
+      }
+    } else if (meter.status === "critical" && warnedLevel < 2) {
       warnedLevel = 2
       toast = {
         title: "OpenCode Free usage",

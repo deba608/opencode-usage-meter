@@ -131,7 +131,7 @@ test("parseUsageRow ignores paid, foreign-provider, user, unrelated-error, and m
 
 test("parseUsageRow treats failed steps on free-limit as limit events, not usage", () => {
   assert.deepEqual(parseUsageRow(T, failedStep), {
-    limit: { time: T + 180_000, retryAfterMs: undefined },
+    limit: { time: T + 180_000, retryAfterMs: undefined, modelID: "deepseek-v4.1-flash-free" },
   })
 })
 
@@ -192,4 +192,12 @@ test("resolveDbPath honours overrides and XDG", () => {
     resolveDbPath({ XDG_DATA_HOME: "D:/data" }, "C:/Users/x"),
     path.join("D:/data", "opencode", "opencode.db"),
   )
+})
+
+test("parseUsageRow keeps the model that hit the limit", () => {
+  const row = JSON.stringify({
+    model: { id: "big-pickle", providerID: "opencode" },
+    error: { type: "provider.free-limit", retryAfterMs: 1_000 },
+  })
+  assert.deepEqual(parseUsageRow(T, row), { limit: { time: T, retryAfterMs: 1_000, modelID: "big-pickle" } })
 })

@@ -127,6 +127,8 @@ function renderStrip(current: Snapshot | undefined, width: number, handlers: Str
     ])
   }
   const tone = toneFor(current.status)
+  // The server reports "warn" beyond a learned cap while requests still succeed.
+  const pastCap = current.status === "warn" && current.source === "learned" && current.requests > current.limit
   return ui.frame(frameProps, [
     ui.icon(tone.icon, { size: 14, color: tone.color }),
     ui.text(current.label, {
@@ -139,7 +141,7 @@ function renderStrip(current: Snapshot | undefined, width: number, handlers: Str
       grow: 1,
       shrink: true,
     }),
-    current.status === "ok" ? null : ui.badge({ text: tone.badgeText, variant: tone.badge }),
+    current.status === "ok" ? null : ui.badge({ text: pastCap ? "Past usual" : tone.badgeText, variant: tone.badge }),
     compact
       ? null
       : ui.progressBar({
@@ -279,7 +281,7 @@ export default plugin.defineWindow((ctx) => {
 
   function detailText(snap: Snapshot): string {
     if (snap.source !== "learned") return snap.detail
-    return `${snap.detail}\n\nThe * cap was learned from a previous 429; the configured limit still applies as a fallback after resetting it.`
+    return `${snap.detail}\n\nThe learned cap is an estimate from previous 429s; the configured limit still applies as a fallback after resetting it.`
   }
 
   async function openDetails(): Promise<void> {

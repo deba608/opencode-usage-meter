@@ -16,7 +16,7 @@ Requirements:
   persisted across restarts.
 - Show "limit reached + resets in …" with a countdown when a `429 FreeUsageLimitError` is active.
 - Auto-learn: when a 429 is observed, record the request count at that moment as the observed cap
-  so the meter calibrates against reality; ignore short mid-day burst 429s.
+  so the meter calibrates against reality; ignore temporary 429s (the blocked model worked again that day).
 - Commands: show detailed usage (tokens, model breakdown, learned date, pace/ETA), force a refresh,
   forget the learned cap.
 
@@ -26,8 +26,8 @@ Requirements:
 
 - Free models have `providerID: "opencode"` and cost `0`. The gateway enforces an opaque daily cap
   and returns HTTP 429 `provider.free-limit` (`FreeUsageLimitError`, with `retryAfterMs`).
-- Observed resets cluster at **00:00 UTC**; some 429s reset ~1 h later and look like short burst
-  limits. Daily request counts at the limit ranged 120–405, so exact server-side accounting is
+- Observed resets cluster at **00:00 UTC**; some 429s give a ~1 h retry time, but requests were
+  still blocked hours after it, so the hint is not a reset time. Daily request counts at the limit ranged 120–405, so exact server-side accounting is
   opaque — hence **config + auto-learn**.
 - Local usage truth source: `~/.local/share/opencode/opencode.db` (read-only).
   `session_message.data` for assistant messages contains
@@ -104,7 +104,8 @@ opencode-usage-meter/
    Aggregate `requests`, tokens (input, output, reasoning, cache read/write), and the latest
    `provider.free-limit` error (`time`, `retryAfterMs`).
 3. Compute state: `limit = learnedCap ?? dailyLimit` (default 200), `percent = requests / limit`,
-   status `ok` / `warn` (≥ 80%) / `critical` (≥ 95%) / `limited` (active 429 window).
+   status `ok` / `warn` (≥ 80%) / `critical` (≥ 95%) / `limited` (429 with no success since, until the retry time or daily reset, whichever is later).
+   Beyond a learned cap, while requests still succeed, the status is `warn` and the label says so.
 4. Render `Free 82/87* · 94% · 1.2M tok` in `prompt.footer.status` and `home.footer.status`,
    colored by status.
 5. Toast once per threshold crossing per day and once per new limit event; dedup state and learned

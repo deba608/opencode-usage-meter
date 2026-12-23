@@ -131,7 +131,7 @@ test("an active 429 marks the meter limited and counts down to retry", () => {
   assert.equal(m.status, "limited")
   assert.equal(m.limitedUntil, T0 - 10 * MS_MINUTE + retryAfterMs)
   assert.equal(m.resetsInMs, 40 * MS_MINUTE)
-  assert.equal(meterLabel(m), "Free limit hit · resets in 40m 00s")
+  assert.equal(meterLabel(m), "Free limit hit · retry in 40m 00s")
 })
 
 test("an active 429 without retry hint stays limited until day reset", () => {
@@ -141,11 +141,21 @@ test("an active 429 without retry hint stays limited until day reset", () => {
   assert.equal(m.resetsInMs, 12 * MS_HOUR)
 })
 
-test("expired 429 is no longer limited", () => {
+test("a 429 stays shown after its retry time until a request succeeds or the day resets", () => {
   const limits: FreeLimitEvent[] = [{ time: T0 - 2 * MS_HOUR, retryAfterMs: MS_HOUR }]
-  const m = computeMeter({ now: T0, requests: requestsAt(T0 - 3 * MS_HOUR, 30), limits, config })
-  assert.equal(m.status, "ok")
-  assert.equal(m.resetsInMs, undefined)
+  const before = requestsAt(T0 - 3 * MS_HOUR, 30)
+  const m = computeMeter({ now: T0, requests: before, limits, config })
+  assert.equal(m.status, "limited")
+  assert.equal(m.retryPassed, true)
+  assert.equal(m.resetsInMs, 12 * MS_HOUR)
+  assert.equal(meterLabel(m), "Free blocked at last try · may last until 00:00 UTC")
+  assert.match(meterDetails(m, config), /Status: BLOCKED AT LAST TRY/)
+  assert.doesNotMatch(meterDetails(m, config), /try again in/)
+
+  const recovered = computeMeter({ now: T0, requests: [...before, req(T0 - 1000)], limits, config })
+  assert.equal(recovered.status, "ok")
+  assert.equal(recovered.retryPassed, false)
+  assert.equal(computeMeter({ now: T0 + 12 * MS_HOUR, requests: before, limits, config }).status, "ok")
 })
 
 test("a success after a 429 clears the limited state", () => {
@@ -167,8 +177,8 @@ test("observeCap takes the median of the three most recent limit days", () => {
   counts.forEach((count, i) => {
     const day = firstDay + i * MS_DAY
     requests.push(...requestsAt(day + 8 * MS_HOUR, count))
-    limits.push({ time: day + 10 * MS_HOUR, retryAfterMs: 5 * MS_HOUR })
-    // After the 429: not part of that day's count.
+    limits.push({ time: day + 10 * MS_HOUR, retryAfterMs: 5 * MS_HOUR, modelID: "big-pickle" })
+    // Another model after the 429: not part of that day's count.
     requests.push(req(day + 16 * MS_HOUR))
   })
   const lastDay = firstDay + 3 * MS_DAY
@@ -262,21 +272,23 @@ test("computeMeter tracks per-model breakdown sorted by requests then tokens", (
   assert.match(details, /big-pickle: 1 req · 500 tok/)
 })
 
-test("observeCap skips short mid-day burst 429s but keeps near-reset ones", () => {
+test("observeCap skips a 429 only when the blocked model worked again that day", () => {
   const day = Date.UTC(2026, 11, 18, 0, 0, 0)
-  // 15 requests followed by a 1h burst limit at 14:00 UTC -> ignored
-  const burstLimit: FreeLimitEvent = { time: day + 14 * MS_HOUR, retryAfterMs: MS_HOUR }
-  const burstReqs = requestsAt(day + 10 * MS_HOUR, 15)
-  assert.equal(observeCap(burstReqs, [burstLimit], 0), undefined)
+  const before = requestsAt(day + 10 * MS_HOUR, 15)
+  const cap = (retryAfterMs: number, modelID: string | undefined, later: UsageRequest[]) =>
+    observeCap([...before, ...later], [{ time: day + 14 * MS_HOUR, retryAfterMs, modelID }], 0)?.cap
+  const same = "deepseek-v4.1-flash-free"
+  const sameDay = [req(day + 20 * MS_HOUR)]
 
-  // 10 requests followed by a 1h limit at 23:30 UTC (ends at 00:30 next day) -> treated as daily cap
-  const nearResetLimit: FreeLimitEvent = { time: day + 23.5 * MS_HOUR, retryAfterMs: MS_HOUR }
-  const nearResetReqs = requestsAt(day + 20 * MS_HOUR, 10)
-  assert.deepEqual(observeCap(nearResetReqs, [nearResetLimit], 0), {
-    cap: 10,
-    at: day + 23.5 * MS_HOUR,
-    dayStart: day,
-  })
+  // Recovery decides, whatever the server's retry hint was.
+  for (const retry of [5 * MS_MINUTE, MS_HOUR, 5 * MS_HOUR]) {
+    assert.equal(cap(retry, same, []), 15)
+    assert.equal(cap(retry, same, [req(day + MS_DAY)]), 15)
+    assert.equal(cap(retry, same, sameDay), undefined)
+    assert.equal(cap(retry, "big-pickle", sameDay), 15)
+    // Unknown model: any later success counts as recovery.
+    assert.equal(cap(retry, undefined, sameDay), undefined)
+  }
 })
 
 test("meterDetails includes learned date and pace ETA", () => {
@@ -324,4 +336,38 @@ test("a 429 stays active past midnight until its retry time ends", () => {
   // Without a retry hint the limit still ends at the daily reset.
   const noHint = computeMeter({ now: midnight + MS_MINUTE, requests: [], limits: [{ time: midnight - MS_HOUR }], config })
   assert.equal(noHint.status, "ok")
+})
+
+test("passing the learned cap while requests succeed is an estimate, not critical", () => {
+  const at = (count: number, limits: FreeLimitEvent[] = [], learnedCap: number | null = 87) =>
+    computeMeter({ now: T0, requests: requestsAt(T0 - 500_000, count), limits, config, learnedCap })
+
+  // Reaching the cap is not yet past it.
+  assert.equal(at(87).pastCap, false)
+  assert.equal(at(87).status, "critical")
+
+  const past = at(96)
+  assert.equal(past.pastCap, true)
+  assert.equal(past.status, "warn")
+  assert.equal(meterLabel(past), "Free 96 · past usual ~87 · still working · 960 tok")
+  const text = meterDetails(past, config)
+  assert.match(text, /Used today: 96 requests \(past the usual ~87\)/)
+  assert.match(text, /Status: PAST THE USUAL CAP/)
+  assert.doesNotMatch(text, /requests left today|at limit/)
+
+  // A configured limit is the user's own choice, so it stays critical.
+  assert.equal(at(220, [], null).pastCap, false)
+  assert.equal(at(220, [], null).status, "critical")
+
+  // A 429 wins, and after its retry time only a new success proves requests work.
+  assert.equal(at(96, [{ time: T0 - 1000, retryAfterMs: MS_HOUR }]).status, "limited")
+  const expired = at(96, [{ time: T0 - 1000, retryAfterMs: 500 }])
+  assert.equal(expired.pastCap, false)
+  assert.equal(expired.status, "limited")
+})
+
+test("meterDetails names the model that hit the last 429", () => {
+  const limits: FreeLimitEvent[] = [{ time: T0 - MS_MINUTE, retryAfterMs: MS_HOUR, modelID: "big-pickle" }]
+  const m = computeMeter({ now: T0, requests: [], limits, config })
+  assert.match(meterDetails(m, config), /Last 429: big-pickle at 2026-12-19 11:59 UTC/)
 })

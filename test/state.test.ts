@@ -113,3 +113,26 @@ test("a limit carried over midnight neither re-toasts nor mutes the new day's wa
   )
   assert.equal(warn.toast?.variant, "warning")
 })
+
+test("passing the learned cap toasts once and never claims a limit is near", () => {
+  const past = computeMeter({ now: T0, requests: reqs(96), limits: [], config, learnedCap: 87 })
+  const first = decideAnnouncement(DEFAULT_SAVED_STATE, past)
+  assert.equal(first.warnedLevel, 2)
+  assert.match(first.toast?.message ?? "", /past the usual ~87/)
+  assert.doesNotMatch(first.toast?.message ?? "", /left before the limit/)
+  assert.equal(decideAnnouncement(first, past).toast, undefined)
+})
+
+test("the limit toast names the blocked model", () => {
+  const limits = [{ time: T0 - MS_MINUTE, retryAfterMs: MS_HOUR, modelID: "big-pickle" }]
+  const decision = decideAnnouncement(DEFAULT_SAVED_STATE, computeMeter({ now: T0, requests: [], limits, config }))
+  assert.match(decision.toast?.message ?? "", /big-pickle/)
+  assert.match(decision.toast?.message ?? "", /Retry in 59m/)
+
+  // First seen after the retry time: do not promise a time that already passed.
+  const late = decideAnnouncement(
+    DEFAULT_SAVED_STATE,
+    computeMeter({ now: T0 + 2 * MS_HOUR, requests: [], limits, config }),
+  )
+  assert.match(late.toast?.message ?? "", /may last until 00:00 UTC/)
+})

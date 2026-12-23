@@ -29,6 +29,8 @@ export interface FreeLimitEvent {
   readonly time: number
   /** Server-provided retry hint (ms) from the 429 response, when present. */
   readonly retryAfterMs?: number
+  /** Model whose request was rejected, when recorded. */
+  readonly modelID?: string
 }
 
 export type MeterStatus = "ok" | "warn" | "critical" | "limited"
@@ -150,10 +152,15 @@ export interface Meter {
   readonly limit: number
   readonly source: "configured" | "learned"
   readonly percent: number
+  /** Requests still succeed beyond the learned cap, so that estimate is too low today. */
+  readonly pastCap: boolean
   readonly status: MeterStatus
   readonly limitedUntil?: number
+  /** The 429's retry time is over, but no request has succeeded since. */
+  readonly retryPassed: boolean
   readonly resetsInMs?: number
   readonly lastLimitAt?: number
+  readonly lastLimitModelID?: string
 }
 
 export function computeMeter(input: MeterInput): Meter {
@@ -195,18 +202,18 @@ export function computeMeter(input: MeterInput): Meter {
     })
   const lastLimit = relevantLimits[relevantLimits.length - 1]
 
+  // The server's retry hint is not a promise: requests can stay blocked long after
+  // it. Only a success or the daily reset ends the limited state.
   let active = false
+  let retryPassed = false
   let limitedUntil: number | undefined
   if (lastLimit) {
-    const expired =
-      lastLimit.retryAfterMs !== undefined && now >= lastLimit.time + lastLimit.retryAfterMs
-    const recovered = lastSuccessAt > lastLimit.time
-    active = !expired && !recovered
+    active = lastSuccessAt <= lastLimit.time
     if (active) {
-      limitedUntil =
-        lastLimit.retryAfterMs !== undefined
-          ? lastLimit.time + lastLimit.retryAfterMs
-          : nextReset
+      const retryAt =
+        lastLimit.retryAfterMs !== undefined ? lastLimit.time + lastLimit.retryAfterMs : nextReset
+      retryPassed = now >= retryAt
+      limitedUntil = retryPassed ? nextReset : retryAt
     }
   }
 
@@ -218,8 +225,13 @@ export function computeMeter(input: MeterInput): Meter {
   const source: Meter["source"] = learned !== null ? "learned" : "configured"
   const percent = limit > 0 ? Math.round((requests / limit) * 100) : 0
 
+  // A success after the latest 429 (if any) proves the server still accepts requests.
+  const accepting = !lastLimit || lastSuccessAt > lastLimit.time
+  const pastCap = learned !== null && requests > learned && accepting
+
   let status: MeterStatus = "ok"
   if (active) status = "limited"
+  else if (pastCap) status = "warn"
   else if (requests * 100 >= limit * config.criticalPercent) status = "critical"
   else if (requests * 100 >= limit * config.warnPercent) status = "warn"
 
@@ -234,10 +246,13 @@ export function computeMeter(input: MeterInput): Meter {
     limit,
     source,
     percent,
+    pastCap,
     status,
     limitedUntil,
+    retryPassed,
     resetsInMs: active ? Math.max(0, (limitedUntil ?? nextReset) - now) : undefined,
     lastLimitAt: lastLimit?.time,
+    lastLimitModelID: lastLimit?.modelID,
   }
 }
 
@@ -247,13 +262,14 @@ export interface ObservedCap {
   readonly dayStart: number
 }
 
-/** Whether a 429 looks like a short burst limit rather than a daily cap. */
-function isBurstLimit(limit: FreeLimitEvent, start: number): boolean {
-  if (limit.retryAfterMs === undefined || limit.retryAfterMs <= 0) return false
-  if (limit.retryAfterMs > MS_HOUR) return false
-  const dayEnd = start + MS_DAY
-  // If retry lands close to the daily rollover, treat it as a daily cap.
-  return limit.time + limit.retryAfterMs < dayEnd - MS_HOUR
+/** Whether the blocked model worked again later the same day, so the 429 was not a daily cap. */
+function wasTemporary(limit: FreeLimitEvent, start: number, requests: readonly UsageRequest[]): boolean {
+  return requests.some(
+    (r) =>
+      r.time > limit.time &&
+      r.time < start + MS_DAY &&
+      (limit.modelID === undefined || r.modelID === limit.modelID),
+  )
 }
 
 const LEARN_DAYS = 3
@@ -264,7 +280,8 @@ const LEARN_DAYS = 3
  * day's last one. The learned cap is the median of the most recent
  * `LEARN_DAYS` such days (the lower middle value for an even count), so it
  * follows a changing server limit without trusting a single odd day.
- * Burst 429s (retry of at most an hour, well before the reset) are skipped.
+ * Temporary 429s (the blocked model worked again that day) are skipped, so pass
+ * only finished days: a block that is still open cannot be judged yet.
  */
 export function observeCap(
   requests: readonly UsageRequest[],
@@ -274,7 +291,7 @@ export function observeCap(
   const lastLimitByDay = new Map<number, number>()
   for (const limit of limits) {
     const start = dayStart(limit.time, resetHourUTC)
-    if (isBurstLimit(limit, start)) continue
+    if (wasTemporary(limit, start, requests)) continue
     lastLimitByDay.set(start, Math.max(lastLimitByDay.get(start) ?? 0, limit.time))
   }
   const recent = [...lastLimitByDay]
@@ -317,12 +334,22 @@ export function formatDuration(ms: number): string {
   return `${seconds}s`
 }
 
+/** `HH:MM UTC` of the next daily reset. */
+export function resetClock(meter: Meter): string {
+  return `${new Date(meter.nextReset).toISOString().slice(11, 16)} UTC`
+}
+
 /** One-line meter rendered in the TUI footer/status slots. */
 export function meterLabel(meter: Meter): string {
   if (meter.status === "limited") {
+    if (meter.retryPassed) return `Free blocked at last try · may last until ${resetClock(meter)}`
+    const verb = (meter.limitedUntil ?? meter.nextReset) < meter.nextReset ? "retry" : "resets"
     const reset =
-      meter.resetsInMs !== undefined ? ` · resets in ${formatDuration(meter.resetsInMs)}` : ""
+      meter.resetsInMs !== undefined ? ` · ${verb} in ${formatDuration(meter.resetsInMs)}` : ""
     return `Free limit hit${reset}`
+  }
+  if (meter.pastCap) {
+    return `Free ${meter.requests} · past usual ~${meter.limit} · still working · ${formatTokens(meter.totalTokens)} tok`
   }
   const cap = meter.source === "learned" ? `${meter.limit}*` : `${meter.limit}`
   return `Free ${meter.requests}/${cap} · ${meter.percent}% · ${formatTokens(meter.totalTokens)} tok`
@@ -332,7 +359,11 @@ export function meterLabel(meter: Meter): string {
 export function meterDetails(meter: Meter, config: MeterConfig, learnedFrom?: number): string {
   const t = meter.tokens
   const lines: string[] = []
-  lines.push(`Used today: ${meter.requests} / ${meter.limit} requests (${meter.percent}%)`)
+  lines.push(
+    meter.pastCap
+      ? `Used today: ${meter.requests} requests (past the usual ~${meter.limit})`
+      : `Used today: ${meter.requests} / ${meter.limit} requests (${meter.percent}%)`,
+  )
   if (meter.source === "learned") {
     const when =
       typeof learnedFrom === "number" && Number.isFinite(learnedFrom) && learnedFrom > 0
@@ -356,10 +387,18 @@ export function meterDetails(meter: Meter, config: MeterConfig, learnedFrom?: nu
     }
   }
   lines.push(`Warnings at ${config.warnPercent}% and ${config.criticalPercent}%`)
+  if (meter.lastLimitAt !== undefined) {
+    const at = new Date(meter.lastLimitAt).toISOString().slice(0, 16).replace("T", " ")
+    lines.push(`Last 429: ${meter.lastLimitModelID ?? "unknown model"} at ${at} UTC`)
+  }
   if (meter.status === "limited") {
     lines.push(
-      `Status: LIMIT REACHED${meter.resetsInMs !== undefined ? ` — try again in ${formatDuration(meter.resetsInMs)}` : ""}`,
+      meter.retryPassed
+        ? `Status: BLOCKED AT LAST TRY — the retry time passed, but no request has succeeded since; may last until ${resetClock(meter)}`
+        : `Status: LIMIT REACHED${meter.resetsInMs !== undefined ? ` — try again in ${formatDuration(meter.resetsInMs)}` : ""}`,
     )
+  } else if (meter.pastCap) {
+    lines.push("Status: PAST THE USUAL CAP — requests still succeed; the cap is an estimate and a 429 can come at any time")
   } else {
     const left = Math.max(0, meter.limit - meter.requests)
     lines.push(`Status: ${meter.status.toUpperCase()} — ${left} requests left today`)

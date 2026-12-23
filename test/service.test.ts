@@ -73,6 +73,24 @@ test("a notice is repeated under the same id for a few polls, then stops", async
   assert.deepEqual((await restarted.snapshot()).notices, [])
 })
 
+test("a limit day teaches the cap once it is over, unless the block was temporary", async () => {
+  const start = MIDNIGHT + MS_HOUR
+  const limitAt = start + MS_HOUR
+  const run = async (name: string, later: ReturnType<typeof successRows>) => {
+    const dbPath = makeDb(name, [...successRows(start, 50), limitRow(limitAt, 70 * MS_MINUTE), ...later])
+    let now = limitAt + MS_MINUTE
+    const service = new MeterService({ dbPath, configPath: missingConfig, storage: storage(), now: () => now })
+    // The block may still turn out to be temporary, so nothing is learned yet.
+    assert.equal((await service.snapshot()).source, "configured")
+    now = MIDNIGHT + 25 * MS_HOUR
+    return service.snapshot()
+  }
+  const daily = await run("daily.db", [])
+  assert.equal(daily.source, "learned")
+  assert.equal(daily.limit, 50)
+  assert.equal((await run("temporary.db", successRows(limitAt + 3 * MS_HOUR, 5))).source, "configured")
+})
+
 test("an invalid config file is reported while defaults stay in use", async () => {
   const dbPath = makeDb("config.db", [])
   const configPath = path.join(tmpDir, "bad.json")

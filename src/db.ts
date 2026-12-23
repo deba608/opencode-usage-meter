@@ -55,7 +55,10 @@ export function parseUsageRow(timeCreated: number, raw: string): ParsedRow | und
       typeof err.retryAfterMs === "number" && Number.isFinite(err.retryAfterMs) && err.retryAfterMs > 0
         ? err.retryAfterMs
         : undefined
-    return { limit: { time, retryAfterMs: retry } }
+    const modelID = data.model?.id
+    return {
+      limit: { time, retryAfterMs: retry, ...(typeof modelID === "string" && modelID ? { modelID } : {}) },
+    }
   }
 
   // A failed step (including partial streams) is not billed as usage.

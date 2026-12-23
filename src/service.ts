@@ -202,7 +202,6 @@ export class MeterService {
 
       const observed = await this.scanCap({
         now,
-        recentLimits: recent.limits,
         resetHourUTC: config.resetHourUTC,
         learnAfter: saved.learnAfter,
       })

@@ -145,7 +145,6 @@ export default Plugin.define({
         const learned = learn(
           await scanCap({
             now,
-            recentLimits: recent.limits,
             resetHourUTC: config.resetHourUTC,
             learnAfter: saved.learnAfter,
           }),

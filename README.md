@@ -31,7 +31,9 @@ same label, in the same colors, in the home and prompt footers.
 - **Live count.** Refreshes every 30 seconds and right after each step finishes.
 - **Early warnings.** Notifies you at 80% and 95% of the daily cap, once per day each. Both are configurable.
 - **Limit countdown.** Shows how long until you can try again, even when that runs past the daily reset.
-- **Learned cap.** Estimates your real daily cap from your three most recent limit days.
+  If that time passes and nothing has worked since, it says so instead of clearing the block.
+- **Learned cap.** Estimates your daily cap from your three most recent limit days. If requests still succeed
+  beyond it, the meter shows `past usual ~N · still working` in the warning color instead of critical.
 - **Local and read-only.** Reads the OpenCode database on your machine and never writes to it.
 
 ### Commands
@@ -149,16 +151,17 @@ Other options: `dbPath` (override the OpenCode database path; defaults to
 - A request counts if it is a successful assistant step on provider `opencode` whose model is free
   (`*-free` suffix or cost `0`). Token counts come from the message's `tokens` field.
 - A `provider.free-limit` error records a limit event with its `retryAfterMs`. While the retry window is
-  active the meter shows `Free limit hit · resets in …`, also past the daily rollover when the retry time runs
-  longer. A later successful free request clears it.
+  active the meter shows `Free limit hit` with a countdown, also past the daily rollover when the retry time runs
+  longer. After the retry time it shows `Free blocked at last try · may last until 00:00 UTC`, because requests
+  can stay blocked longer than the server's hint. A successful free request or the daily reset clears it.
 
 </details>
 
 <details>
 <summary><b>Auto-learn</b></summary>
 
-Auto-learn counts the successful requests on each limit day before its last 429 (skipping burst limits: a
-retry of at most an hour that ends well before the daily rollover). The median of the three most recent
+Auto-learn counts the successful requests on each limit day before its last 429, once that day is
+over. It skips temporary blocks, where the blocked model worked again later the same day. The median of the three most recent
 limit days within 30 days is stored as the learned cap (`*` in the meter) along with the latest date.
 `Usage: forget learned free limit` clears it persistently, so only 429s that happen *after* that point can
 teach a new cap.
